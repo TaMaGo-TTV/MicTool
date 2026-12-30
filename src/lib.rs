@@ -6,6 +6,7 @@ pub mod dsp;
 pub mod echo;
 pub mod engine;
 pub mod guard;
+pub mod hidden;
 pub mod hotkeys;
 pub mod model;
 pub mod overlay;

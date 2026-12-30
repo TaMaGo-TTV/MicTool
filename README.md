@@ -15,6 +15,8 @@ Mikrofon-Werkzeug für Windows: jedes Mikro bekommt seine eigene Effektkette, da
    - Die Standard-Wiedergabe bleibt dein Kopfhörer, Standard-Mikrofon wird Mic-Tool.
 3. In Discord dieses Mikrofon wählen und dort die Rauschunterdrückung ausschalten, sonst wird doppelt gefiltert.
 
+**Streamen in Discord:** Discord nimmt dabei den Ton aller Programme mit. MicTool nimmt seine Ausgaben davon aus, sonst hörten Zuschauer dich und deine Sounds doppelt. Das gilt, solange das virtuelle Mikrofon da ist.
+
 Unter Einstellungen lässt sich das abschalten, dann stellt MicTool Namen, Geräte und Standard-Mikrofon wieder her. Die Deinstallation macht das von selbst, VB-CABLE bleibt dabei installiert.
 
 Mehrere Mikros gleichzeitig landen gemischt im selben Kabel, es heißt dann nur "Mic-Tool". Wer sie getrennt braucht, installiert weitere Kabel von VB-Audio und wählt pro Mikro unter "Ausgang" ein eigenes Ziel.
@@ -102,6 +104,7 @@ android\bauen.ps1        # baut die Android-App neu, was sie braucht, steht oben
 | `dsp.rs` | Effekte (48 kHz mono) |
 | `setup.rs`, `setup_ui.rs` | Auto-Einrichtung: Auswertung und geführter Ablauf |
 | `engine.rs` | WASAPI-Threads, Mischer, Driftausgleich |
+| `hidden.rs` | Ausgabe, die in Mitschnitten des PC-Tons fehlt |
 | `cable.rs` | VB-CABLE installieren, benennen, zurücksetzen |
 | `core.rs` | Kern-Thread, Speichern, Geräteerkennung |
 | `echo.rs` | Echo-Unterdrückung |
@@ -114,7 +117,7 @@ android\bauen.ps1        # baut die Android-App neu, was sie braucht, steht oben
 | `hotkeys.rs`, `tray.rs` | Globale Tasten, Infobereich |
 | `ui.rs`, `widgets.rs` | Oberfläche (egui) |
 
-`cargo run --release --example einrichten -- sprache.wav` prüft die Auto-Einrichtung ohne Mikro. `cargo run --example live` öffnet alle echten Mikros und zeigt Pegel, CPU und Aussetzer (vorher `MICTOOL_DIR` auf einen Testordner setzen). `tests/vst.rs` prüft mit `MICTOOL_TEST_VST` ein echtes Plugin.
+`cargo run --release --example einrichten -- sprache.wav` prüft die Auto-Einrichtung ohne Mikro. `cargo run --example live` öffnet alle echten Mikros und zeigt Pegel, CPU und Aussetzer (vorher `MICTOOL_DIR` auf einen Testordner setzen). `cargo run --release --example stream` prüft, dass Mitschnitte MicTool nicht enthalten. `tests/vst.rs` prüft mit `MICTOOL_TEST_VST` ein echtes Plugin.
 
 Die App ist auf 320 bis 800 dp Breite, 100 bis 200 % Schrift, quer und auf Falthandy geprüft. Nach Änderungen an `Main.java` wieder so prüfen. Neue Fassung der Android-App: `versionCode` im Manifest und `APP_VERSION` in `remote.rs` erhöhen, `android\bauen.ps1` laufen lassen und die APK mit einchecken. Der Signaturschlüssel liegt nur auf dem Bau-PC in `%LOCALAPPDATA%\Programs\MicTool\.schluessel` (versteckt).
 

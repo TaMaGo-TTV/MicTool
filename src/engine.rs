@@ -3,6 +3,7 @@
 
 use crate::devices::DevList;
 use crate::dsp::{self, Fx, SR, db_to_lin};
+use crate::hidden::Hidden;
 use crate::model::{ChannelPick, Config, FxKind, FxSlot, MicCfg};
 use crate::sound::{Clip, Cut};
 use crate::vst::VstHost;
@@ -407,6 +408,8 @@ pub enum SinkMsg {
 
 #[derive(Default)]
 pub struct SinkShared {
+    /// Soll in Mitschnitten des PC-Tons fehlen
+    pub hide: AtomicBool,
     pub status: AtomicU8,
     pub error: Mutex<String>,
     pub peak: AtomicF32,
@@ -670,8 +673,21 @@ fn loopback(dev: &str, stop: &AtomicBool, sh: &SinkShared, to: &Mutex<Vec<Produc
 
 fn playback(dev: &str, stop: &AtomicBool, m: &mut Mixer) -> Result<(), WasapiError> {
     let device = DeviceEnumerator::new()?.get_device(dev)?;
-    let mut client = device.get_iaudioclient()?;
     let fmt = WaveFormat::new(32, 32, SampleType::Float, SR as usize, 2, None);
+    let hide = m.sh.hide.load(Relaxed);
+    // Ohne Gewähr von Windows: Klappt es versteckt nicht, dann eben sichtbar
+    if hide && let Ok(h) = Hidden::open(&device, &fmt) {
+        h.fill(|b| m.render(b))?;
+        h.client().start_stream()?;
+        m.sh.status.store(ST_RUN, Relaxed);
+        while !stop.load(Relaxed) && m.sh.hide.load(Relaxed) {
+            h.wait(200);
+            h.fill(|b| m.render(b))?;
+        }
+        let _ = h.client().stop_stream();
+        return Ok(());
+    }
+    let mut client = device.get_iaudioclient()?;
     let mode = StreamMode::EventsShared { autoconvert: true, buffer_duration_hns: 0 };
     client.initialize_client(&fmt, Direction::Render, mode, None)?;
     let event = client.set_get_eventhandle()?;
@@ -693,7 +709,7 @@ fn playback(dev: &str, stop: &AtomicBool, m: &mut Mixer) -> Result<(), WasapiErr
     fill(m)?;
     client.start_stream()?;
     m.sh.status.store(ST_RUN, Relaxed);
-    while !stop.load(Relaxed) {
+    while !stop.load(Relaxed) && m.sh.hide.load(Relaxed) == hide {
         let _ = event.wait_for_event(200);
         fill(m)?;
     }
@@ -896,10 +912,19 @@ impl Engine {
                 }
             }
         }
+        // Was im virtuellen Mikrofon landet, hören Zuschauer schon über Discord, Sounds eingeschlossen.
+        // Im Mitschnitt des PC-Tons käme es ein zweites Mal. Die Echo-Unterdrückung hört am Gerät mit, das geht weiter.
+        let cable = |id: &str| devs.outputs.iter().any(|d| d.id == id && d.cable);
+        let through_cable = self.main_id.as_deref().is_some_and(cable);
+        let hide = |id: &str| through_cable || cable(id);
         for k in need {
+            let hide = hide(&k);
+            if let Some(s) = self.sinks.get(&k) {
+                s.sh.hide.store(hide, Relaxed);
+            }
             self.sinks.entry(k.clone()).or_insert_with(|| {
                 let (tx, rx) = unbounded();
-                let sh = Arc::new(SinkShared::default());
+                let sh = Arc::new(SinkShared { hide: hide.into(), ..Default::default() });
                 let mut mixer = Mixer::new(sh.clone(), rx);
                 let s2 = sh.clone();
                 let _worker = Worker::spawn("ausgabe", move |stop| {
