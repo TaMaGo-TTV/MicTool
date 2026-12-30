@@ -4,7 +4,8 @@
 # Der Signaturschlüssel gehört nicht ins Repo. Ohne ihn lassen sich spätere Fassungen nicht über die alte App installieren.
 param(
     [string]$Paket = "$env:USERPROFILE\Android-Bau",
-    [string]$Schluessel = "$env:USERPROFILE\MicTool-App-Schluessel"
+    [string]$Schluessel = "$env:LOCALAPPDATA\Programs\MicTool\.schluessel",
+    [switch]$NeuerSchluessel
 )
 $ErrorActionPreference = 'Stop'
 $hier = $PSScriptRoot
@@ -30,6 +31,8 @@ try {
     Invoke-Schritt 'Ausrichten' { & "$bt\zipalign.exe" -f 4 "$bau\roh.apk" "$bau\gerade.apk" }
 
     if (-not (Test-Path "$Schluessel\mictool.p12")) {
+        # Ein neuer Schlüssel heißt: alle müssen die App erst deinstallieren. Das darf nie aus Versehen passieren.
+        if (-not $NeuerSchluessel) { throw "Der Signaturschlüssel fehlt in $Schluessel" }
         New-Item -ItemType Directory -Force $Schluessel | Out-Null
         $zufall = New-Object byte[] 24
         [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($zufall)

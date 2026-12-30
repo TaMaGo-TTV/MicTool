@@ -1,3 +1,6 @@
 /target
 /mictool-daten
 /MicTool-Setup.exe
+# Signaturschlüssel der Android-App samt Kennwort: nie hochladen
+*.p12
+kennwort.txt
