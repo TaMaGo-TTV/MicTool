@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- versionCode hier und APP_VERSION in src/remote.rs müssen gleich sein, ein Test prüft das -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="de.mictool.app" android:versionCode="1" android:versionName="1.0">
+    package="de.mictool.app" android:versionCode="2" android:versionName="1.1">
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="36" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />

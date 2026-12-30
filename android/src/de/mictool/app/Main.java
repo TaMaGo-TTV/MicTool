@@ -12,6 +12,7 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
+import android.content.res.Configuration;
 import android.graphics.Insets;
 import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
@@ -24,6 +25,7 @@ import android.os.Bundle;
 import android.provider.Settings;
 import android.text.InputType;
 import android.text.TextUtils;
+import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
 import android.view.KeyEvent;
@@ -137,6 +139,13 @@ public final class Main extends Activity {
         super.onStop();
     }
 
+    /** Gedreht, gefaltet oder geteilter Bildschirm: neu anordnen. Die Verbinden-Seite passt immer und behält so ihre Eingabe. */
+    @Override
+    public void onConfigurationChanged(Configuration c) {
+        super.onConfigurationChanged(c);
+        if (rund != null) aufbauen();
+    }
+
     @Override
     public boolean onKeyDown(int code, KeyEvent e) {
         if (!lautstaerke(code)) return super.onKeyDown(code, e);
@@ -185,7 +194,7 @@ public final class Main extends Activity {
 
     private View verbinden() {
         LinearLayout s = spalte(24);
-        s.setPadding(dp(16), dp(16), dp(16), dp(24));
+        s.setPadding(rand(), dp(16), rand(), dp(24));
         LinearLayout kopf = zeile(12);
         kopf.addView(bild(R.drawable.logo, 36, 0));
         kopf.addView(text("PC verbinden", 18, TEXT, true));
@@ -228,14 +237,15 @@ public final class Main extends Activity {
         e.setTextSize(16);
         e.setPadding(dp(16), 0, dp(16), 0);
         e.setBackground(form(KNOPF, 0, 8));
-        h.addView(e, new LinearLayout.LayoutParams(VOLL, dp(48)));
+        e.setMinHeight(dp(48));
+        h.addView(e, new LinearLayout.LayoutParams(VOLL, INHALT));
         TextView ok = knopf("Mit dieser Adresse verbinden", KNOPF, TEXT);
         ok.setOnClickListener(v -> {
             Adresse a = Adresse.lesen(e.getText().toString());
             if (a == null) melden(meldung, "Das ist keine Adresse von MicTool. Sie beginnt mit http://192.168 oder http://10.");
             else versuchen(a, ok, meldung);
         });
-        h.addView(ok, new LinearLayout.LayoutParams(VOLL, dp(48)));
+        h.addView(ok, new LinearLayout.LayoutParams(VOLL, INHALT));
         s.addView(meldung);
         s.addView(h);
 
@@ -245,7 +255,7 @@ public final class Main extends Activity {
                 angebot = null;
                 aufbauen();
             });
-            s.addView(z, new LinearLayout.LayoutParams(VOLL, dp(48)));
+            s.addView(z, new LinearLayout.LayoutParams(VOLL, INHALT));
         }
         return rollen(s);
     }
@@ -312,41 +322,46 @@ public final class Main extends Activity {
     private View haupt() {
         LinearLayout s = spalte(0);
         LinearLayout kopf = zeile(12);
-        kopf.setPadding(dp(16), dp(16), dp(16), dp(8));
+        kopf.setPadding(rand(), dp(16), rand(), dp(8));
         logo = bild(R.drawable.logo, 36, 0);
         kopf.addView(logo);
-        LinearLayout t = spalte(0);
-        t.addView(text("MicTool", 18, TEXT, true));
+        LinearLayout titel = spalte(0);
+        titel.addView(text("MicTool", 18, TEXT, true));
         lage = text("", 14, MATT, false);
-        t.addView(lage);
-        kopf.addView(t, new LinearLayout.LayoutParams(0, INHALT, 1));
+        titel.addView(lage);
+        kopf.addView(titel, new LinearLayout.LayoutParams(0, INHALT, 1));
         s.addView(kopf);
 
-        LinearLayout eins = spalte(24);
-        eins.setPadding(dp(16), dp(16), dp(16), dp(16));
+        // Quer steht der Knopf links neben den Mikros
+        boolean breit = quer();
+        LinearLayout eins = breit ? zeile(24) : spalte(24);
+        eins.setPadding(rand(), dp(16), rand(), dp(16));
         rund = spalte(4);
         rund.setGravity(Gravity.CENTER);
-        rund.setPadding(dp(16), dp(16), dp(16), dp(16));
-        rundBild = bild(R.drawable.ic_mic, 56, TEXT);
+        // Auf niedrigen Bildschirmen kleiner, damit er ohne Rollen ganz zu sehen ist
+        int hoch = getResources().getConfiguration().screenHeightDp;
+        int d = Math.max(144, Math.min(256, breit ? hoch - 148 - (int) (44 * schrift()) : hoch - 320));
+        rund.setPadding(dp(d / 8f), dp(8), dp(d / 8f), dp(8));
+        rundBild = bild(R.drawable.ic_mic, d < 208 ? 40 : 56, TEXT);
         rund.addView(rundBild);
-        rundText = text("", 22, TEXT, true);
+        rundText = begrenzt(text("", 22, TEXT, true), 22 * d / 256f);
         rundText.setGravity(Gravity.CENTER);
         rund.addView(rundText);
-        rundHinweis = text("", 14, MATT, false);
+        rundHinweis = begrenzt(text("", 14, MATT, false), Math.max(11, 14 * d / 256f));
         rundHinweis.setGravity(Gravity.CENTER);
         rund.addView(rundHinweis);
         rund.setOnClickListener(this::schalten);
-        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(dp(256), dp(256));
-        p.gravity = Gravity.CENTER_HORIZONTAL;
-        p.topMargin = p.bottomMargin = dp(16);
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(dp(d), dp(d));
+        p.gravity = breit ? Gravity.CENTER_VERTICAL : Gravity.CENTER_HORIZONTAL;
+        if (!breit) p.topMargin = p.bottomMargin = dp(16);
         eins.addView(rund, p);
         mikros = spalte(8);
-        eins.addView(mikros);
+        eins.addView(mikros, breit ? new LinearLayout.LayoutParams(0, INHALT, 1) : new LinearLayout.LayoutParams(VOLL, INHALT));
 
         sounds = spalte(8);
-        sounds.setPadding(dp(16), dp(16), dp(16), dp(16));
+        sounds.setPadding(rand(), dp(16), rand(), dp(16));
         einstellungen = spalte(8);
-        einstellungen.setPadding(dp(16), dp(16), dp(16), dp(16));
+        einstellungen.setPadding(rand(), dp(16), rand(), dp(16));
         optionen = "";
         seiten = new View[] {rollen(eins), rollen(sounds), rollen(einstellungen)};
         FrameLayout mitte = new FrameLayout(this);
@@ -366,10 +381,15 @@ public final class Main extends Activity {
             FrameLayout f = new FrameLayout(this);
             f.addView(bild(bilder[i], 24, TEXT), new FrameLayout.LayoutParams(dp(24), dp(24), Gravity.CENTER));
             r.addView(f, new LinearLayout.LayoutParams(dp(64), dp(32)));
-            r.addView(text(namen[i], 12, TEXT, false));
+            TextView t = begrenzt(text(namen[i], 12, TEXT, false), 12);
+            t.setGravity(Gravity.CENTER);
+            t.setSingleLine(true);
+            r.addView(t, new LinearLayout.LayoutParams(VOLL, INHALT));
             r.setBackground(druck(form(FLAECHE, 0, 12)));
             r.setOnClickListener(v -> blaettern(k));
-            unten.addView(r, new LinearLayout.LayoutParams(0, dp(64), 1));
+            r.setPadding(0, dp(6), 0, dp(6));
+            r.setMinimumHeight(dp(64));
+            unten.addView(r, new LinearLayout.LayoutParams(0, INHALT, 1));
             reiter[i] = r;
         }
         s.addView(unten);
@@ -422,7 +442,7 @@ public final class Main extends Activity {
             setzen((TextView) t.getChildAt(1), m.weg ? "Nicht verbunden" : stumm ? "Stumm" : "An", m.weg ? MATT : stumm ? ROT : GRUEN);
             TextView b = (TextView) z.getChildAt(1);
             // Sind alle stumm, hilft nur der große Knopf
-            b.setVisibility(s.stumm && !m.stumm ? View.INVISIBLE : View.VISIBLE);
+            b.setVisibility(s.stumm && !m.stumm ? (eng() ? View.GONE : View.INVISIBLE) : View.VISIBLE);
             setzen(b, m.stumm ? "Freigeben" : "Stummschalten", m.stumm ? ROTTEXT : TEXT);
             faerben(b, m.stumm ? ROTGRUND : KNOPF);
             b.setContentDescription(m.name + " " + (m.stumm ? "freigeben" : "stummschalten"));
@@ -440,20 +460,31 @@ public final class Main extends Activity {
         k.setPadding(dp(16), dp(8), dp(8), dp(8));
         LinearLayout t = spalte(0);
         TextView n = text("", 16, TEXT, false);
-        n.setSingleLine(true);
+        n.setMaxLines(2);
         n.setEllipsize(TextUtils.TruncateAt.END);
         t.addView(n);
         t.addView(text("", 14, GRUEN, false));
-        k.addView(t, new LinearLayout.LayoutParams(0, INHALT, 1));
         TextView b = knopf("", KNOPF, TEXT);
         b.setTextSize(14);
-        k.addView(b, new LinearLayout.LayoutParams(dp(128), dp(48)));
+        b.setPadding(dp(12), 0, dp(12), 0);
+        if (eng()) {
+            // Große Schrift: Knopf unter den Namen, sonst bliebe für den kein Platz
+            k.setOrientation(LinearLayout.VERTICAL);
+            k.setPadding(dp(16), dp(12), dp(16), dp(16));
+            k.addView(t, new LinearLayout.LayoutParams(VOLL, INHALT));
+            k.addView(b, new LinearLayout.LayoutParams(VOLL, INHALT));
+            return k;
+        }
+        k.addView(t, new LinearLayout.LayoutParams(0, INHALT, 1));
+        // Immer so breit wie das längere Wort, damit beim Umschalten nichts springt
+        int w = (int) Math.ceil(b.getPaint().measureText("Stummschalten")) + dp(24);
+        k.addView(b, new LinearLayout.LayoutParams(Math.max(w, dp(128)), INHALT));
         return k;
     }
 
-    /** Zwei Spalten, darunter "Alle stoppen" */
+    /** Nebeneinander, so viele wie gut passen, darunter "Alle stoppen" */
     private void soundsZeigen(Pc.Stand s) {
-        int n = s == null ? 0 : s.sounds.size(), reihen = (n + 1) / 2;
+        int spalten = breite() >= 560 ? 4 : eng() ? 1 : 2, n = s == null ? 0 : s.sounds.size(), reihen = (n + spalten - 1) / spalten;
         if (sounds.getChildCount() == 0) {
             sounds.addView(text("", 16, MATT, false));
             sounds.addView(spalte(8));
@@ -462,7 +493,7 @@ public final class Main extends Activity {
                 spueren(v);
                 Pc.senden(this, "stopp");
             });
-            sounds.addView(alle, new LinearLayout.LayoutParams(VOLL, dp(48)));
+            sounds.addView(alle, new LinearLayout.LayoutParams(VOLL, INHALT));
         }
         TextView leer = (TextView) sounds.getChildAt(0);
         leer.setVisibility(n == 0 ? View.VISIBLE : View.GONE);
@@ -471,17 +502,23 @@ public final class Main extends Activity {
         LinearLayout gitter = (LinearLayout) sounds.getChildAt(1);
         anzahl(gitter, reihen, () -> {
             LinearLayout r = zeile(8);
-            for (int i = 0; i < 2; i++) {
+            for (int i = 0; i < spalten; i++) {
                 TextView b = knopf("", KARTE, TEXT);
                 b.setGravity(Gravity.CENTER_VERTICAL);
+                b.setMinHeight(dp(spalten == 1 ? 64 : 88));
+                b.setPadding(dp(16), dp(12), dp(16), dp(12));
                 b.setMaxLines(3);
+                // Lange Namen mit Trennstrich umbrechen
+                b.setTextLocale(java.util.Locale.GERMAN);
+                b.setHyphenationFrequency(android.text.Layout.HYPHENATION_FREQUENCY_FULL);
+                b.setBreakStrategy(android.text.Layout.BREAK_STRATEGY_HIGH_QUALITY);
                 b.setEllipsize(TextUtils.TruncateAt.END);
-                r.addView(b, new LinearLayout.LayoutParams(0, dp(88), 1));
+                r.addView(b, new LinearLayout.LayoutParams(0, VOLL, 1));
             }
             return r;
         });
-        for (int i = 0; i < reihen * 2; i++) {
-            TextView b = (TextView) ((LinearLayout) gitter.getChildAt(i / 2)).getChildAt(i % 2);
+        for (int i = 0; i < reihen * spalten; i++) {
+            TextView b = (TextView) ((LinearLayout) gitter.getChildAt(i / spalten)).getChildAt(i % spalten);
             b.setVisibility(i < n ? View.VISIBLE : View.INVISIBLE);
             if (i >= n) continue;
             Pc.Sound x = s.sounds.get(i);
@@ -600,6 +637,34 @@ public final class Main extends Activity {
         return Math.round(v * getResources().getDisplayMetrics().density);
     }
 
+    private int breite() {
+        return getResources().getConfiguration().screenWidthDp;
+    }
+
+    private boolean quer() {
+        return breite() >= 560 && breite() > getResources().getConfiguration().screenHeightDp;
+    }
+
+    /** Auf breiten Bildschirmen bleibt der Inhalt in der Mitte und lesbar schmal */
+    private int rand() {
+        return dp(Math.max(16, (breite() - (quer() ? 840 : 640)) / 2f));
+    }
+
+    private float schrift() {
+        return getResources().getConfiguration().fontScale;
+    }
+
+    /** Schmaler Bildschirm oder große Schrift: Text und Knopf passen nicht mehr nebeneinander */
+    private boolean eng() {
+        return breite() / schrift() < 280;
+    }
+
+    /** Wächst höchstens um ein Drittel mit der Schriftgröße des Handys, für Texte in festen Formen */
+    private TextView begrenzt(TextView t, float groesse) {
+        t.setTextSize(TypedValue.COMPLEX_UNIT_DIP, groesse * Math.min(schrift(), 1.3f));
+        return t;
+    }
+
     private static void setzen(TextView t, String s, int farbe) {
         if (!TextUtils.equals(t.getText(), s)) t.setText(s);
         t.setTextColor(farbe);
@@ -684,7 +749,7 @@ public final class Main extends Activity {
         TextView t = text(s, 16, farbe, true);
         t.setGravity(Gravity.CENTER);
         t.setMinHeight(dp(48));
-        t.setPadding(dp(16), 0, dp(16), 0);
+        t.setPadding(dp(16), dp(8), dp(16), dp(8));
         faerben(t, grund);
         return t;
     }

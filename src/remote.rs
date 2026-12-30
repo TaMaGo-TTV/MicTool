@@ -16,7 +16,7 @@ const PAGE: &str = include_str!("remote.html");
 /// Fertige Android-App, gebaut mit android/bauen.ps1
 const APP: &[u8] = include_bytes!("../android/MicTool.apk");
 /// versionCode der App. Ist er höher als der auf dem Handy, bietet die App dort die neue Fassung an.
-const APP_VERSION: u32 = 1;
+const APP_VERSION: u32 = 2;
 const MAX_CLIENTS: usize = 24;
 
 /// Für die Oberfläche

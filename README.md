@@ -116,7 +116,7 @@ android\bauen.ps1        # baut die Android-App neu, was sie braucht, steht oben
 
 `cargo run --release --example einrichten -- sprache.wav` prüft die Auto-Einrichtung ohne Mikro. `cargo run --example live` öffnet alle echten Mikros und zeigt Pegel, CPU und Aussetzer (vorher `MICTOOL_DIR` auf einen Testordner setzen). `tests/vst.rs` prüft mit `MICTOOL_TEST_VST` ein echtes Plugin.
 
-Neue Fassung der Android-App: `versionCode` im Manifest und `APP_VERSION` in `remote.rs` erhöhen, `android\bauen.ps1` laufen lassen und die APK mit einchecken. Der Signaturschlüssel liegt nur auf dem Bau-PC in `%LOCALAPPDATA%\Programs\MicTool\.schluessel` (versteckt).
+Die App ist auf 320 bis 800 dp Breite, 100 bis 200 % Schrift, quer und auf Falthandy geprüft. Nach Änderungen an `Main.java` wieder so prüfen. Neue Fassung der Android-App: `versionCode` im Manifest und `APP_VERSION` in `remote.rs` erhöhen, `android\bauen.ps1` laufen lassen und die APK mit einchecken. Der Signaturschlüssel liegt nur auf dem Bau-PC in `%LOCALAPPDATA%\Programs\MicTool\.schluessel` (versteckt).
 
 ## Herkunft und Lizenzen
 
