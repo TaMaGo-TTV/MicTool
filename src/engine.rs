@@ -776,7 +776,7 @@ impl Engine {
             .iter()
             .filter(|(id, s)| {
                 !ids.contains(id)
-                    || wants.iter().any(|w| w.mic.id == **id && (w.dev.as_str(), w.mic.raw, w.mic.channel) != (s.key.0.as_str(), s.key.1, s.key.2))
+                    || wants.iter().any(|w| w.mic.id == **id && (w.dev.as_str(), !w.mic.windows_fx, w.mic.channel) != (s.key.0.as_str(), s.key.1, s.key.2))
             })
             .map(|(id, _)| *id)
             .collect();
@@ -836,7 +836,7 @@ impl Engine {
             if !self.strips.contains_key(&id) {
                 let (tx, rx) = unbounded();
                 let mut proc = Processor::new(sh.clone(), rx, self.garbage_tx.clone());
-                let (dev, raw, ch) = (w.dev.clone(), w.mic.raw, w.mic.channel);
+                let (dev, raw, ch) = (w.dev.clone(), !w.mic.windows_fx, w.mic.channel);
                 let s2 = sh.clone();
                 let _worker = Worker::spawn("mikro", move |stop| {
                     rt_thread_setup();

@@ -506,7 +506,7 @@ pub fn analyse(t: &Takes) -> Result<Outcome, String> {
         tips.push("Dein Mikro ist sehr leise eingestellt. Mit höherem Windows-Mikrofonpegel rauscht es weniger.".into());
     }
     if gates_itself(&t.quiet) {
-        tips.push("Dein Mikro schaltet in Pausen selbst stumm und kann dabei Leises und Geflüstertes abschneiden, bevor MicTool es bekommt. Schalte dieses Noise Gate in der Software des Herstellers aus, MicTool übernimmt das.".into());
+        tips.push("Dein Mikro schaltet in Pausen selbst stumm und kann dabei Leises und Geflüstertes abschneiden, bevor MicTool es bekommt. Schalte in den Windows-Einstellungen unter Sound beim Mikrofon die Audioverbesserungen aus und miss dann noch einmal.".into());
     }
     if before.noise < 20.0 {
         tips.push("Dein Raum ist recht laut. Ein geschlossenes Fenster oder ein leiserer Lüfter hilft mehr als jeder Filter.".into());

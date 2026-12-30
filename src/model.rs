@@ -492,8 +492,9 @@ pub struct MicCfg {
     pub monitor: bool,
     pub monitor_db: f32,
     pub channel: ChannelPick,
-    /// Windows-eigene Klangverbesserungen umgehen
-    pub raw: bool,
+    /// Windows-eigene Klangverbesserungen zulassen. Normalerweise aus: "Voice Clarity" schaltet sonst in
+    /// Pausen stumm und schneidet Geflüstertes ab. Ersetzt das frühere `raw`, das ab Werk aus war.
+    pub windows_fx: bool,
     pub talk: TalkMode,
     pub talk_key: Hotkey,
     pub mute_key: Hotkey,
@@ -512,7 +513,7 @@ impl Default for MicCfg {
             monitor: false,
             monitor_db: 0.0,
             channel: ChannelPick::Mix,
-            raw: false,
+            windows_fx: false,
             talk: TalkMode::Open,
             talk_key: Hotkey::default(),
             mute_key: Hotkey::default(),
@@ -688,7 +689,7 @@ mod tests {
 
         // Fehlende Felder, Reste älterer Versionen, zu kurze Parameter und Ausreißer dürfen nicht stören
         let mut c: Config = serde_json::from_str(
-            r#"{"voice_presets":[{"on":true}],"mics":[{"id":3,"voice":{"on":true,"p":[1.0]},"ai":{"on":true},"chain":[{"id":9,"kind":"Gate","enabled":true,"p":[-999.0]}]}]}"#,
+            r#"{"voice_presets":[{"on":true}],"mics":[{"id":3,"raw":false,"voice":{"on":true,"p":[1.0]},"ai":{"on":true},"chain":[{"id":9,"kind":"Gate","enabled":true,"p":[-999.0]}]}]}"#,
         )
         .unwrap();
         c.sanitize();
@@ -696,6 +697,7 @@ mod tests {
         assert_eq!(s.p.len(), FxKind::Gate.specs().len());
         assert_eq!(s.p[0], -80.0);
         assert!(c.next_id > 9);
+        assert!(!c.mics[0].windows_fx, "alte Einstellungen bekommen das Rohsignal");
     }
 
     #[test]

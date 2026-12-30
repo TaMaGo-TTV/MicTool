@@ -861,7 +861,7 @@ impl App {
                 }
             }
         });
-        toggle_row(ui, &mut m.raw, "Windows-Klangverbesserungen umgehen", "Rohsignal direkt vom Treiber, falls er das unterstützt.");
+        toggle_row(ui, &mut m.windows_fx, "Windows-Klangverbesserungen zulassen", "Besser aus lassen: Windows filtert sonst zusätzlich und schneidet leise Stellen ab.");
     }
 
     fn key_row(&mut self, ui: &mut Ui, label: &str, key: &mut Hotkey, salt: (&str, u32)) {
