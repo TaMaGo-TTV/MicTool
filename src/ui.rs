@@ -420,6 +420,11 @@ impl App {
             return;
         }
 
+        if tone_row(ui, cfg, i) {
+            self.sel = cfg.mics[i].chain.iter().find(|s| s.kind == FxKind::Tone).map_or(Sel::Input, |s| Sel::Fx(s.id));
+        }
+        ui.add_space(8.0);
+
         let full = ui.available_rect_before_wrap();
         let (l, r) = (
             Rect::from_min_max(full.min, pos2(full.left() + 270.0, full.bottom())),
@@ -601,6 +606,7 @@ impl App {
                     Some(v) => v.name.clone(),
                     None => "Kein Plugin gewählt".into(),
                 },
+                FxKind::Tone => TONES[(s.p[0].round() as usize).min(TONES.len() - 1)].name.into(),
                 _ => String::new(),
             };
             let (r, _) = self.chain_row(ui, Sel::Fx(id), kind.name(), &sub, enabled && chain_on);
@@ -706,6 +712,13 @@ impl App {
             }
         } else if s.kind == FxKind::Vst {
             self.vst_detail(ui, s);
+        } else if s.kind == FxKind::Tone {
+            // Das Profil selbst wird oben über der Kette gewählt
+            let t = &TONES[(s.p[0].round() as usize).min(TONES.len() - 1)];
+            ui.label(format!("{}: {}", t.name, t.hint));
+            for (v, sp) in s.p.iter_mut().zip(s.kind.specs()).skip(1) {
+                param(ui, sp, v);
+            }
         } else {
             for (v, sp) in s.p.iter_mut().zip(s.kind.specs()) {
                 param(ui, sp, v);
@@ -1131,6 +1144,7 @@ impl App {
                 let lv = self.levels.get(&m.id).map_or(0.0, |l| l.1);
                 meter(ui, vec2(ui.available_width(), 6.0), lv, &[]);
                 toggle_row(ui, &mut m.chain_on, "Effekte", "");
+                tone_row(ui, cfg, i);
             });
         });
         ui.add_space(2.0);

@@ -1,7 +1,7 @@
 //! Farben, Schriften und eigene Bedienelemente.
 
 use crate::dsp::{Biquad, lin_to_db};
-use crate::model::{Band, BandKind, MAX_BANDS, ParamSpec};
+use crate::model::{Band, BandKind, Config, FxKind, FxSlot, MAX_BANDS, ParamSpec, TONES};
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Pos2, Rect, Response, RichText,
     Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
@@ -203,6 +203,43 @@ pub fn param(ui: &mut Ui, s: &ParamSpec, v: &mut f32) -> bool {
         ui.add_sized([84.0, 26.0], egui::DragValue::new(v).range(s.min..=s.max).speed(range / 400.0).max_decimals(dec).suffix(unit));
     });
     *v != before
+}
+
+fn tone_values(cfg: &Config, mic: usize) -> Vec<f32> {
+    let c = &cfg.mics[mic].chain;
+    c.iter().find(|s| s.kind == FxKind::Tone).map_or_else(|| FxSlot::new(FxKind::Tone).p, |s| if s.enabled { s.p.clone() } else { vec![0.0, s.p[1], s.p[2]] })
+}
+
+/// Klangprofil per Klick wählen. Liefert true, wenn sich etwas geändert hat.
+pub fn tone_row(ui: &mut Ui, cfg: &mut Config, mic: usize) -> bool {
+    let cur = tone_values(cfg, mic)[0].round() as usize;
+    let mut pick = None;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+        ui.label(RichText::new("Klang").color(DIM));
+        for (k, t) in TONES.iter().enumerate() {
+            if chip(ui, t.name, k == cur).on_hover_text(t.hint).clicked() {
+                pick = Some(k);
+            }
+        }
+    });
+    if let Some(k) = pick {
+        let s = cfg.tone_mut(mic);
+        (s.p[0], s.enabled) = (k as f32, true);
+    }
+    pick.is_some()
+}
+
+/// Stärke des Klangprofils und Gesamtlautstärke
+pub fn tone_sliders(ui: &mut Ui, cfg: &mut Config, mic: usize) {
+    let mut p = tone_values(cfg, mic);
+    let sp = FxKind::Tone.specs();
+    let a = p[0] > 0.0 && param(ui, &sp[1], &mut p[1]);
+    let b = param(ui, &sp[2], &mut p[2]);
+    if a || b {
+        let s = cfg.tone_mut(mic);
+        (s.p, s.enabled) = (p, true);
+    }
 }
 
 /// Einzeiliger Text, der bei Platzmangel mit "…" endet

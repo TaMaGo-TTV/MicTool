@@ -28,6 +28,7 @@ pub enum FxKind {
     Expander,
     Eq3,
     ParamEq,
+    Tone,
     DeEsser,
     Compressor,
     UpwardCompressor,
@@ -40,7 +41,7 @@ pub enum FxKind {
 }
 
 impl FxKind {
-    pub const ALL: [FxKind; 16] = [
+    pub const ALL: [FxKind; 17] = [
         FxKind::Denoise,
         FxKind::Gate,
         FxKind::Expander,
@@ -48,6 +49,7 @@ impl FxKind {
         FxKind::Hum,
         FxKind::Eq3,
         FxKind::ParamEq,
+        FxKind::Tone,
         FxKind::DeEsser,
         FxKind::Compressor,
         FxKind::UpwardCompressor,
@@ -68,6 +70,7 @@ impl FxKind {
             FxKind::Expander => "Expander",
             FxKind::Eq3 => "3-Band-Equalizer",
             FxKind::ParamEq => "Parametrischer EQ",
+            FxKind::Tone => "Klangprofil",
             FxKind::DeEsser => "De-Esser",
             FxKind::Compressor => "Kompressor",
             FxKind::UpwardCompressor => "Upward Compressor",
@@ -89,6 +92,7 @@ impl FxKind {
             FxKind::Expander => "Senkt leise Stellen sanft ab, natürlicher als ein Gate.",
             FxKind::Eq3 => "Drei Regler für Tiefen, Mitten und Höhen.",
             FxKind::ParamEq => "Frei ziehbare Bänder mit Live-Spektrum.",
+            FxKind::Tone => "Gibt deiner Stimme einen Charakter, ohne sie lauter zu machen.",
             FxKind::DeEsser => "Zähmt scharfe S- und Z-Laute.",
             FxKind::Compressor => "Gleicht laute und leise Stellen an.",
             FxKind::UpwardCompressor => "Hebt leise Stellen an, ohne laute zu drücken.",
@@ -114,7 +118,7 @@ impl FxKind {
                 }
             }
             FxKind::Denoise => {
-                const { &[p("Stärke", "%", 0.0, 100.0, 100.0), p("Sprach-Schwelle", "%", 0.0, 95.0, 0.0)] }
+                const { &[p("Stärke", "%", 0.0, 100.0, 100.0), p("Sprach-Schwelle", "%", 0.0, 95.0, 0.0), p("Flüsterschutz", "%", 0.0, 100.0, 50.0)] }
             }
             FxKind::Gate => {
                 const {
@@ -145,6 +149,15 @@ impl FxKind {
                         p("Tiefen", "dB", -20.0, 20.0, 0.0),
                         p("Mitten", "dB", -20.0, 20.0, 0.0),
                         p("Höhen", "dB", -20.0, 20.0, 0.0),
+                    ]
+                }
+            }
+            FxKind::Tone => {
+                const {
+                    &[
+                        p("Profil", "", 0.0, (TONES.len() - 1) as f32, 0.0),
+                        p("Stärke", "%", 0.0, 150.0, 100.0),
+                        p("Lautstärke", "dB", -12.0, 12.0, 0.0),
                     ]
                 }
             }
@@ -253,6 +266,33 @@ impl Band {
 }
 
 pub const MAX_BANDS: usize = 12;
+
+pub struct Tone {
+    pub name: &'static str,
+    pub hint: &'static str,
+    /// Immer Tiefen, zwei Glocken, Höhen: So gleitet der Klang beim Umschalten ohne Knacksen
+    pub bands: [Band; 4],
+}
+
+const fn tone(name: &'static str, hint: &'static str, low: (f32, f32), a: (f32, f32, f32), b: (f32, f32, f32), high: (f32, f32)) -> Tone {
+    let bands = [
+        Band::new(BandKind::LowShelf, low.0, low.1, 0.7),
+        Band::new(BandKind::Peak, a.0, a.1, a.2),
+        Band::new(BandKind::Peak, b.0, b.1, b.2),
+        Band::new(BandKind::HighShelf, high.0, high.1, 0.7),
+    ];
+    Tone { name, hint, bands }
+}
+
+/// Klangprofile. Die Nummer wird gespeichert, neue deshalb nur hinten anfügen.
+pub const TONES: [Tone; 6] = [
+    tone("Neutral", "Klingt wie nach der Auto-Einrichtung, ohne Färbung.", (180.0, 0.0), (350.0, 0.0, 0.9), (3500.0, 0.0, 0.8), (8000.0, 0.0)),
+    tone("Bass", "Tief und kräftig.", (190.0, 6.0), (420.0, -1.5, 0.9), (3500.0, 0.0, 0.8), (8000.0, -1.5)),
+    tone("Warm", "Weich und angenehm, weniger Schärfe.", (260.0, 3.0), (500.0, 1.0, 0.8), (3500.0, -2.0, 0.8), (8000.0, -2.5)),
+    tone("Klar", "Hell und gut verständlich, setzt sich im Spiel durch.", (200.0, -3.5), (350.0, -2.5, 0.9), (3500.0, 4.0, 0.8), (8500.0, 2.5)),
+    tone("V-Shape", "Viel Bass und Höhen, zurückgenommene Mitten.", (180.0, 5.0), (900.0, -5.0, 0.6), (3500.0, 1.0, 0.8), (6500.0, 5.0)),
+    tone("Radio", "Dicht und präsent wie im Studio.", (150.0, 4.0), (400.0, -3.5, 0.9), (4000.0, 3.0, 0.8), (10000.0, 2.5)),
+];
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
 pub struct VstCfg {
@@ -594,6 +634,20 @@ impl Config {
         self.mics[mic].chain = chain;
     }
 
+    /// Das Klangprofil des Mikros. Fehlt es in der Kette, kommt es vor die Lautstärkeregelung.
+    pub fn tone_mut(&mut self, mic: usize) -> &mut FxSlot {
+        let id = self.next_id;
+        let c = &mut self.mics[mic].chain;
+        let at = c.iter().position(|s| s.kind == FxKind::Tone).unwrap_or_else(|| {
+            use FxKind::*;
+            let at = c.iter().position(|s| matches!(s.kind, DeEsser | Compressor | UpwardCompressor | AutoGain | Limiter)).unwrap_or(c.len());
+            c.insert(at, FxSlot { id, ..FxSlot::new(Tone) });
+            self.next_id += 1;
+            at
+        });
+        &mut c[at]
+    }
+
     pub fn sanitize(&mut self) {
         let mut max = 0;
         for m in &mut self.mics {
@@ -642,6 +696,22 @@ mod tests {
         assert_eq!(s.p.len(), FxKind::Gate.specs().len());
         assert_eq!(s.p[0], -80.0);
         assert!(c.next_id > 9);
+    }
+
+    #[test]
+    fn tone_goes_before_the_dynamics_and_only_once() {
+        let mut c = Config::default();
+        c.mics.push(MicCfg::default());
+        let (_, chain) = builtin_chains().remove(0);
+        c.assign_chain(0, chain);
+        c.tone_mut(0).p[0] = 4.0;
+        assert_eq!(c.tone_mut(0).p[0], 4.0);
+        let kinds: Vec<_> = c.mics[0].chain.iter().map(|s| s.kind).collect();
+        assert_eq!(kinds[2..], [FxKind::ParamEq, FxKind::Tone, FxKind::Compressor, FxKind::Limiter]);
+        let mut ids: Vec<_> = c.mics[0].chain.iter().map(|s| s.id).collect();
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), 6);
     }
 
     #[test]

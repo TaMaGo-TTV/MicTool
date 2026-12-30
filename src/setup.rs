@@ -1,4 +1,4 @@
-//! Auto-Einrichtung: aus fünf kurzen Aufnahmen (Stille, Tastatur, Maus, Vorlesen, laut sprechen)
+//! Auto-Einrichtung: aus kurzen Aufnahmen (Stille, Tastatur, Maus, Vorlesen, Flüstern, laut sprechen)
 //! eine passende Effektkette berechnen. Die Kette wird dabei auf die Aufnahmen selbst angewendet
 //! und nachgeregelt, das Ergebnis ist also gemessen und nicht nur geschätzt.
 
@@ -13,6 +13,8 @@ pub struct Takes {
     pub keys: Vec<f32>,
     pub mouse: Vec<f32>,
     pub read: Vec<f32>,
+    /// Leer = übersprungen, dann darf Geflüstertes verloren gehen
+    pub whisper: Vec<f32>,
     pub loud: Vec<f32>,
 }
 
@@ -25,6 +27,8 @@ pub struct Stats {
     pub mouse: f32,
     /// mittlere Abweichung vom ausgewogenen Sprachklang
     pub tone: f32,
+    /// Wie viel Prozent des Geflüsterten zu hören sind
+    pub whisper: Option<f32>,
 }
 
 #[derive(Clone, Debug)]
@@ -76,6 +80,12 @@ pub fn check(step: usize, x: &[f32], quiet: &[f32]) -> Result<String, String> {
         0 => Ok(format!("Grundrauschen {:.0} dB", pct(&f, 0.5))),
         1 | 2 if bursts(x) < noise + 4.0 => Ok("Kaum zu hören, sehr gut".into()),
         1 | 2 => Ok(format!("{:.0} dB über dem Raum", bursts(x) - noise)),
+        4 => {
+            if pct(&f, 0.9) < noise + 6.0 {
+                return Err("Dein Flüstern ist kaum lauter als der Raum. Bitte näher ans Mikro oder überspringen.".into());
+            }
+            Ok(format!("{:.0} dB über dem Raum", pct(&f, 0.9) - noise))
+        }
         _ => {
             let a = active(x, noise);
             let secs = a.iter().filter(|v| **v).count() as f32 / 100.0;
@@ -91,7 +101,7 @@ pub fn check(step: usize, x: &[f32], quiet: &[f32]) -> Result<String, String> {
 
 /// Terzbänder und ausgewogenes Sprachspektrum (Byrne u. a. 1994, Mittel über viele Sprachen),
 /// dazu etwas mehr Präsenz und weniger Mulm für bessere Verständlichkeit
-const THIRDS: [(f32, f32); 21] = [
+pub const THIRDS: [(f32, f32); 21] = [
     (125.0, 57.7),
     (160.0, 56.8),
     (200.0, 60.0),
@@ -283,6 +293,24 @@ pub fn render(chain: &[FxSlot], x: &[f32]) -> Vec<f32> {
     y
 }
 
+/// In welchen 10-ms-Stücken wird geflüstert?
+fn whispered(x: &[f32], noise: f32) -> Vec<bool> {
+    let f = frames(x);
+    let thr = (noise + 5.0).max(pct(&f, 0.95) - 18.0);
+    f.iter().map(|d| *d > thr).collect()
+}
+
+/// Anteil der Stücke in Prozent, die gegenüber der gleichmäßigen Pegeländerung `gain` weniger als 10 dB verloren haben
+fn kept(before: &[f32], after: &[f32], act: &[bool], gain: f32) -> f32 {
+    let (a, b) = (frames(before), frames(after));
+    let (mut ok, mut all) = (0.0, 0.0f32);
+    for i in (0..b.len().min(act.len())).filter(|i| act[*i]) {
+        all += 1.0;
+        ok += (b[i] > a[i] + gain - 10.0) as u32 as f32;
+    }
+    100.0 * ok / all.max(1.0)
+}
+
 fn measure(quiet: &[f32], keys: &[f32], mouse: &[f32], read: &[f32], act: &[bool], w: &Thirds) -> Stats {
     let level = speech_level(read, act);
     Stats {
@@ -291,6 +319,7 @@ fn measure(quiet: &[f32], keys: &[f32], mouse: &[f32], read: &[f32], act: &[bool
         keys: level - bursts(keys),
         mouse: level - bursts(mouse),
         tone: deviation(&tone(read, act, quiet), w),
+        whisper: None,
     }
 }
 
@@ -300,9 +329,11 @@ fn speech_level(x: &[f32], act: &[bool]) -> f32 {
 
 /// So viel leiser als die Stimme sollen Nebengeräusche sein, dann fallen sie nicht mehr auf
 const GOAL: f32 = 45.0;
+/// Mittlerer Pegel der fertigen Stimme. Übliche Sprachlautstärke mit genug Luft nach oben.
+pub const TARGET: f32 = -20.0;
 
 pub fn analyse(t: &Takes) -> Result<Outcome, String> {
-    for (i, x) in [&t.quiet, &t.keys, &t.mouse, &t.read, &t.loud].into_iter().enumerate() {
+    for (i, x) in [(0, &t.quiet), (1, &t.keys), (2, &t.mouse), (3, &t.read), (5, &t.loud)] {
         if x.len() < SR as usize {
             return Err("Eine Aufnahme ist zu kurz.".into());
         }
@@ -313,7 +344,10 @@ pub fn analyse(t: &Takes) -> Result<Outcome, String> {
     let floor = pct(&frames(&t.quiet), 0.5);
     let act = active(&t.read, floor);
     let w = trust(&t.read, &act, &t.quiet);
-    let before = measure(&t.quiet, &t.keys, &t.mouse, &t.read, &act, &w);
+    let mut before = measure(&t.quiet, &t.keys, &t.mouse, &t.read, &act, &w);
+    let soft_act = whispered(&t.whisper, floor);
+    let soft_on = soft_act.iter().filter(|v| **v).count() > 50;
+    before.whisper = soft_on.then_some(100.0);
     let (mut notes, mut tips) = (vec![], vec![]);
 
     // Tiefen und Brummen
@@ -330,18 +364,25 @@ pub fn analyse(t: &Takes) -> Result<Outcome, String> {
 
     // Rauschunterdrückung: die sanfteste Einstellung, die reicht
     let pre = chain.clone();
-    let tries: [Option<(f32, f32)>; 6] = [None, Some((80.0, 0.0)), Some((100.0, 0.0)), Some((100.0, 35.0)), Some((100.0, 60.0)), Some((100.0, 80.0))];
+    let mut tries: Vec<Option<[f32; 3]>> = vec![None, Some([80.0, 0.0, 0.0]), Some([100.0, 0.0, 0.0])];
+    for v in [35.0, 60.0, 80.0] {
+        // Mit Flüsteraufnahme auch ausprobieren, wie empfindlich der Schutz sein darf
+        tries.extend(if soft_on { &[90.0, 70.0, 50.0, 30.0][..] } else { &[0.0] }.iter().map(|g| Some([100.0, v, *g])));
+    }
     struct Try {
         chain: Vec<FxSlot>,
         gap: f32,
         cost: f32,
+        /// verlorenes Geflüster in Prozent
+        hush: f32,
     }
     let plain = frames(&render(&pre, &t.read));
+    let soft_plain = render(&pre, &t.whisper);
     let results: Vec<Try> = std::thread::scope(|s| {
-        let (pre, act, plain) = (&pre, &act, &plain);
-        let run = move |set: Option<(f32, f32)>| {
+        let (pre, act, plain, soft_act, soft_plain) = (&pre, &act, &plain, &soft_act, &soft_plain);
+        let run = move |set: Option<[f32; 3]>| {
             let mut c = pre.clone();
-            c.extend(set.map(|(a, b)| FxSlot::with(FxKind::Denoise, &[a, b])));
+            c.extend(set.map(|p| FxSlot::with(FxKind::Denoise, &p)));
             let r = render(&c, &t.read);
             let l = speech_level(&r, act);
             let worst = bursts(&render(&c, &t.keys)).max(bursts(&render(&c, &t.mouse))).max(pct(&frames(&render(&c, &t.quiet))[50..], 0.9));
@@ -354,25 +395,26 @@ pub fn analyse(t: &Takes) -> Result<Outcome, String> {
                     lost += 1.0;
                 }
             }
-            Try { chain: c, gap: l - worst, cost: 100.0 * lost / f32::max(all, 1.0) }
+            let hush = if soft_on { 100.0 - kept(soft_plain, &render(&c, &t.whisper), soft_act, 0.0) } else { 0.0 };
+            Try { chain: c, gap: l - worst, cost: 100.0 * lost / f32::max(all, 1.0), hush }
         };
-        let h: Vec<_> = tries.into_iter().map(|t| s.spawn(move || run(t))).collect();
+        let h: Vec<_> = tries.iter().copied().map(|t| s.spawn(move || run(t))).collect();
         h.into_iter().map(|h| h.join().unwrap()).collect()
     });
     let base = results[1].cost.min(results[2].cost);
     let k = results
         .iter()
-        .position(|r| r.gap >= GOAL && r.cost < base + 4.0)
+        .position(|r| r.gap >= GOAL && r.cost < base + 4.0 && r.hush < 20.0)
         .unwrap_or_else(|| {
-            // Reicht keine: bester Kompromiss aus Ruhe und unversehrter Sprache
-            let score = |r: &Try| r.gap.min(GOAL) - 2.0 * (r.cost - base).max(0.0);
+            // Reicht keine: bester Kompromiss aus Ruhe, unversehrter Sprache und hörbarem Flüstern
+            let score = |r: &Try| r.gap.min(GOAL) - 2.0 * (r.cost - base).max(0.0) - 0.4 * r.hush;
             (0..results.len()).max_by(|a, b| score(&results[*a]).total_cmp(&score(&results[*b])).then(b.cmp(a))).unwrap()
         });
     chain = results[k].chain.clone();
     match tries[k] {
         None => notes.push("Dein Raum ist so leise, dass keine Rauschunterdrückung nötig ist. Das spart Verzögerung.".into()),
-        Some((s, 0.0)) => notes.push(format!("Rauschunterdrückung mit {s:.0} % entfernt Raum- und Tippgeräusche.")),
-        Some((s, v)) => notes.push(format!("Rauschunterdrückung mit {s:.0} %, zusätzlich öffnet das Mikro nur bei erkannter Sprache ({v:.0} %).")),
+        Some([s, 0.0, _]) => notes.push(format!("Rauschunterdrückung mit {s:.0} % entfernt Raum- und Tippgeräusche.")),
+        Some([s, v, _]) => notes.push(format!("Rauschunterdrückung mit {s:.0} %, zusätzlich öffnet das Mikro nur bei erkannter Sprache ({v:.0} %).")),
     }
 
     // Gate, wenn danach noch etwas übrig ist und genug Abstand zur leisen Sprache besteht
@@ -380,13 +422,19 @@ pub fn analyse(t: &Takes) -> Result<Outcome, String> {
     let level = speech_level(&read, &act);
     let peaks = |x: &[f32]| -> Vec<f32> { x.chunks_exact(FR).map(|c| lin_to_db(c.iter().fold(0f32, |a, v| a.max(v.abs())))).collect() };
     let rest = pct(&peaks(&keys), 0.99).max(pct(&peaks(&mouse), 0.99)).max(pct(&peaks(&quiet)[50..], 0.99));
-    let soft = pct(&peaks(&read).into_iter().zip(&act).filter(|p| *p.1).map(|p| p.0).collect::<Vec<_>>(), 0.15);
+    let mut soft = pct(&peaks(&read).into_iter().zip(&act).filter(|p| *p.1).map(|p| p.0).collect::<Vec<_>>(), 0.15);
+    // Auch Geflüstertes soll das Gate öffnen, sofern es überhaupt über den Nebengeräuschen liegt
+    if soft_on {
+        let x = render(&chain, &t.whisper);
+        let hush = pct(&peaks(&x).into_iter().zip(&soft_act).filter(|p| *p.1).map(|p| p.0).collect::<Vec<_>>(), 0.4);
+        soft = soft.min(hush);
+    }
     if level - rest < GOAL {
-        if rest + 8.0 < soft {
+        if rest + 6.0 < soft {
             let open = (rest + (soft - rest) * 0.45).clamp(-75.0, -15.0).round();
             chain.push(FxSlot::with(FxKind::Gate, &[open, open - 5.0, 3.0, 250.0, 150.0, -40.0]));
             notes.push(format!("Ein Gate bei {open:.0} dB schließt in Sprechpausen."));
-        } else {
+        } else if !soft_on || results[k].gap < 25.0 {
             tips.push("Tastatur oder Maus sind fast so laut wie deine leise Stimme. Rück das Mikro näher an den Mund und weiter weg von der Tastatur.".into());
         }
     }
@@ -396,7 +444,7 @@ pub fn analyse(t: &Takes) -> Result<Outcome, String> {
     let eq = FxSlot::eq(&bands);
     let mut gain = FxSlot::with(FxKind::Gain, &[0.0]);
     let toned = render(&[eq.clone()], &read);
-    gain.p[0] = (-24.0 - speech_level(&toned, &act)).clamp(-30.0, 30.0).round();
+    gain.p[0] = (TARGET - speech_level(&toned, &act)).clamp(-30.0, 30.0).round();
     let what: Vec<String> = bands
         .iter()
         .zip(["Bass", "Wärme", "Mitten", "Präsenz", "Höhen"])
@@ -418,18 +466,19 @@ pub fn analyse(t: &Takes) -> Result<Outcome, String> {
     }
     let f: Vec<f32> = frames(&loud).into_iter().zip(&act).filter(|p| *p.1).map(|p| p.0).collect();
     let span = pct(&f, 0.95) - pct(&f, 0.25);
-    let ratio = if span > 16.0 { 4.0 } else if span > 10.0 { 3.0 } else { 2.5 };
-    chain.push(FxSlot::with(FxKind::Compressor, &[ratio, -20.0, 8.0, 120.0, 8.0, 4.0]));
+    let ratio = if span > 16.0 { 3.0 } else if span > 10.0 { 2.5 } else { 2.0 };
+    // Hohe Schwelle: nur laute Stellen zähmen. Sonst müsste der Ausgleich alles Leise mit hochziehen.
+    chain.push(FxSlot::with(FxKind::Compressor, &[ratio, -14.0, 8.0, 120.0, 8.0, 2.0]));
     chain.push(FxSlot::with(FxKind::Limiter, &[-2.0, 60.0]));
 
     // Ausgleich so lange nachregeln, bis die fertige Kette den Zielpegel trifft
     let comp = chain.len() - 2;
     for _ in 0..3 {
         let l = speech_level(&render(&chain, &t.read), &act);
-        chain[comp].p[5] = (chain[comp].p[5] - 18.0 - l).clamp(0.0, 20.0);
+        chain[comp].p[5] = (chain[comp].p[5] + TARGET - l).clamp(0.0, 6.0);
     }
     chain[comp].p[5] = (chain[comp].p[5] * 2.0).round() / 2.0;
-    notes.push(format!("Kompressor {ratio}:1 hält leise und laute Stellen auf gleichmäßiger Lautstärke, der Limiter fängt Schreie ab."));
+    notes.push(format!("Kompressor {ratio}:1 dämpft laute Stellen, der Limiter fängt Schreie ab."));
 
     // Aussteuerung
     let clipped = |x: &[f32]| x.windows(3).filter(|w| w.iter().all(|v| v.abs() > 0.97)).count();
@@ -443,7 +492,24 @@ pub fn analyse(t: &Takes) -> Result<Outcome, String> {
         tips.push("Dein Raum ist recht laut. Ein geschlossenes Fenster oder ein leiserer Lüfter hilft mehr als jeder Filter.".into());
     }
     let r = |x: &[f32]| render(&chain, x);
-    let after = measure(&r(&t.quiet), &r(&t.keys), &r(&t.mouse), &r(&t.read), &act, &w);
+    let mut after = measure(&r(&t.quiet), &r(&t.keys), &r(&t.mouse), &r(&t.read), &act, &w);
+    let change = after.level - before.level;
+    notes.push(if change.abs() < 1.5 { "Deine Lautstärke bleibt, wie sie ist.".into() } else { format!("Deine Stimme wird {:.0} dB {} und liegt damit auf üblicher Sprachlautstärke.", change.abs(), if change > 0.0 { "lauter" } else { "leiser" }) });
+    if soft_on {
+        // Leises wird vom Kompressor nicht gedrückt, zählt also mit der vollen Verstärkung
+        let up = chain.iter().map(|s| match s.kind {
+            FxKind::Gain => s.p[0],
+            FxKind::Compressor => s.p[5],
+            _ => 0.0,
+        });
+        let k = kept(&t.whisper, &r(&t.whisper), &soft_act, up.sum());
+        after.whisper = Some(k);
+        if k >= 60.0 {
+            notes.push("Dein Flüstern bleibt hörbar.".into());
+        } else {
+            tips.push("Dein Flüstern lässt sich kaum von den Nebengeräuschen trennen und geht teilweise verloren. Näher am Mikro klappt es besser.".into());
+        }
+    }
     for s in &mut chain {
         s.sanitize();
     }

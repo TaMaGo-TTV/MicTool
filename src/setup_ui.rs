@@ -1,9 +1,9 @@
-//! Geführter Ablauf der Auto-Einrichtung: fünf Aufnahmen, Auswertung, Vorher-Nachher-Vergleich.
+//! Geführter Ablauf der Auto-Einrichtung: sechs Aufnahmen, Auswertung, Vorher-Nachher-Vergleich.
 
 use crate::core::Core;
 use crate::dsp::SR;
 use crate::engine::{ST_RUN, StripShared, TEST_GRAB, TEST_LIVE, TEST_PLAY, TEST_SECS};
-use crate::model::{Config, FxSlot};
+use crate::model::{Config, FxKind, FxSlot};
 use crate::setup::{self, Outcome, Takes};
 use crate::widgets::*;
 use eframe::egui::{self, Align2, FontId, Frame, Margin, Rect, RichText, ScrollArea, Sense, Ui, pos2, vec2};
@@ -16,17 +16,20 @@ struct Step {
     what: &'static str,
     secs: f32,
 }
-const STEPS: [Step; 5] = [
+const STEPS: [Step; 6] = [
     Step { title: "Stille", what: "Sag nichts und fass nichts an. Lüfter, PC und alles andere, was sonst läuft, bleibt an.", secs: 5.0 },
     Step { title: "Tastatur", what: "Tippe so, wie du es im Spiel oder beim Schreiben tust, und sag dabei nichts.", secs: 6.0 },
     Step { title: "Maus", what: "Klicke schnell und kräftig in das Feld, dreh auch am Mausrad, und sag dabei nichts.", secs: 5.0 },
     Step { title: "Vorlesen", what: "Lies den Text in deiner normalen Sprechlautstärke vor, so wie du im Voicechat redest.", secs: 14.0 },
+    Step { title: "Flüstern", what: "Flüstere den Satz so leise, wie man dich gerade noch hören soll.", secs: 6.0 },
     Step { title: "Laut", what: "Lies den Satz so laut, wie du beim Zocken höchstens wirst.", secs: 5.0 },
 ];
+const WHISPER: usize = 4;
 const TEXT_READ: &str = "Hallo, hört ihr mich gut? Ich teste gerade mein Mikrofon.\n\
     Sechs nasse Katzen sitzen zitternd auf der Straße, und keine sagt etwas.\n\
     Mein Bruder baut am Montag eine große Brücke über den Bach.\n\
     Zum Schluss schnell noch ein paar Zahlen: drei, sieben, zwölf, sechzig.";
+const TEXT_WHISPER: &str = "Pst, sei ganz leise, da kommt jemand die Treppe hoch. Warte noch kurz, dann schleichen wir zusammen weiter.";
 const TEXT_LOUD: &str = "Achtung, hinter dir! Alle sofort zurück zur Basis!";
 
 enum Phase {
@@ -51,7 +54,7 @@ pub struct Wizard {
     step: usize,
     phase: Phase,
     takes: Takes,
-    done: [Option<String>; 5],
+    done: [Option<String>; 6],
     typed: String,
     clicks: u32,
     result: Arc<Mutex<Option<Result<Outcome, String>>>>,
@@ -81,8 +84,8 @@ impl Wizard {
     /// Zum Ansehen ohne Mikro, nur für automatische Bildschirmfotos
     pub fn demo(mic: u32) -> Self {
         let mut w = Self::new(mic);
-        let s = setup::Stats { level: -38.0, noise: 27.0, keys: 14.0, mouse: 19.0, tone: 5.2 };
-        let e = setup::Stats { level: -18.0, noise: 71.0, keys: 52.0, mouse: 60.0, tone: 2.1 };
+        let s = setup::Stats { level: -38.0, noise: 27.0, keys: 14.0, mouse: 19.0, tone: 5.2, whisper: Some(100.0) };
+        let e = setup::Stats { level: -20.0, noise: 71.0, keys: 52.0, mouse: 60.0, tone: 2.1, whisper: Some(91.0) };
         w.done = std::array::from_fn(|_| Some("ok".into()));
         w.phase = Phase::Done(Box::new(Outcome {
             chain: vec![],
@@ -114,7 +117,7 @@ impl Wizard {
 
     fn take(&mut self) -> &mut Vec<f32> {
         let t = &mut self.takes;
-        [&mut t.quiet, &mut t.keys, &mut t.mouse, &mut t.read, &mut t.loud].into_iter().nth(self.step).unwrap()
+        [&mut t.quiet, &mut t.keys, &mut t.mouse, &mut t.read, &mut t.whisper, &mut t.loud].into_iter().nth(self.step).unwrap()
     }
 
     fn tick(&mut self, core: &Core, cfg: &mut Config, i: usize, sh: &StripShared) {
@@ -165,7 +168,13 @@ impl Wizard {
                         let m = &mut cfg.mics[i];
                         self.old = Some(Old { chain: m.chain.clone(), chain_on: m.chain_on });
                         m.chain_on = true;
+                        let tone = m.chain.iter().find(|s| s.kind == FxKind::Tone).cloned();
                         cfg.assign_chain(i, o.chain.clone());
+                        // Ein selbst gewähltes Klangprofil übersteht die neue Messung
+                        if let Some(t) = tone {
+                            let n = cfg.tone_mut(i);
+                            (n.p, n.enabled) = (t.p, t.enabled);
+                        }
                         self.phase = Phase::Done(Box::new(o));
                     }
                     Some(Err(e)) => self.phase = Phase::Failed(e),
@@ -195,7 +204,7 @@ impl Wizard {
             let o = o.clone();
             return self.outcome(ui, core, cfg, i, sh, &o);
         }
-        hint(ui, "Fünf kurze Aufnahmen, zusammen unter einer Minute. Andere hören dabei nichts von dir.");
+        hint(ui, "Sechs kurze Aufnahmen, zusammen unter einer Minute. Andere hören dabei nichts von dir.");
         ui.add_space(10.0);
         self.progress(ui);
         ui.add_space(14.0);
@@ -238,10 +247,10 @@ impl Wizard {
                 let t = if rec { format!("{} Klicks", self.clicks) } else { "Hier klicken".into() };
                 ui.painter().text(r.center(), Align2::CENTER_CENTER, t, FontId::proportional(16.0), if rec { TEXT } else { DIM });
             }
-            3 | 4 => {
+            3..=5 => {
                 Frame::new().fill(PANEL).corner_radius(6.0).inner_margin(Margin::same(16)).show(ui, |ui| {
                     ui.set_width(w - 32.0);
-                    ui.label(RichText::new(if self.step == 3 { TEXT_READ } else { TEXT_LOUD }).size(18.0).line_height(Some(28.0)));
+                    ui.label(RichText::new([TEXT_READ, TEXT_WHISPER, TEXT_LOUD][self.step - 3]).size(18.0).line_height(Some(28.0)));
                 });
             }
             _ => {}
@@ -264,6 +273,12 @@ impl Wizard {
                     if self.step > 0 && ui.button("Letzte wiederholen").clicked() {
                         self.step -= 1;
                         self.done[self.step] = None;
+                        self.phase = Phase::Ready(None);
+                    }
+                    if self.step == WHISPER && ui.button("Überspringen").on_hover_text("Wenn du nie flüsterst, wird dafür strenger gefiltert").clicked() {
+                        self.takes.whisper.clear();
+                        self.done[self.step] = Some("übersprungen".into());
+                        self.step += 1;
                         self.phase = Phase::Ready(None);
                     }
                 });
@@ -289,7 +304,7 @@ impl Wizard {
     }
 
     fn progress(&self, ui: &mut Ui) {
-        let w = (ui.available_width().min(760.0) - 4.0 * 10.0) / 5.0;
+        let w = (ui.available_width().min(760.0) - 5.0 * 10.0) / 6.0;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 10.0;
             for (k, s) in STEPS.iter().enumerate() {
@@ -336,6 +351,10 @@ impl Wizard {
             }
         });
 
+        ui.add_space(4.0);
+        tone_row(ui, cfg, i);
+        tone_sliders(ui, cfg, i);
+
         let foot = 46.0;
         let h = (ui.available_height() - foot).max(120.0);
         ScrollArea::vertical().max_height(h).min_scrolled_height(h).auto_shrink(false).show(ui, |ui| {
@@ -352,12 +371,18 @@ impl Wizard {
                     ("Raumrauschen", softer(a.noise), softer(b.noise), b.noise > a.noise + 1.0),
                     ("Tastatur", softer(a.keys), softer(b.keys), b.keys > a.keys + 1.0),
                     ("Mausklicks", softer(a.mouse), softer(b.mouse), b.mouse > a.mouse + 1.0),
-                    ("Lautstärke", format!("{:.0} dB", a.level), format!("{:.0} dB", b.level), (b.level + 18.0).abs() < (a.level + 18.0).abs()),
+                    ("Lautstärke", format!("{:.0} dB", a.level), format!("{:.0} dB", b.level), (b.level - setup::TARGET).abs() < (a.level - setup::TARGET).abs()),
                     ("Abweichung vom Zielklang", format!("{:.1} dB", a.tone), format!("{:.1} dB", b.tone), b.tone < a.tone),
                 ] {
                     ui.label(n);
                     ui.label(RichText::new(x).color(DIM));
                     ui.label(RichText::new(y).color(if good { GREEN } else { TEXT }));
+                    ui.end_row();
+                }
+                if let (Some(x), Some(y)) = (a.whisper, b.whisper) {
+                    ui.label("Flüstern hörbar");
+                    ui.label(RichText::new(format!("{x:.0} %")).color(DIM));
+                    ui.label(RichText::new(format!("{y:.0} %")).color(if y >= 70.0 { GREEN } else { TEXT }));
                     ui.end_row();
                 }
             });

@@ -1,6 +1,6 @@
 //! Effekte. Intern läuft alles mono, 48 kHz, f32.
 
-use crate::model::{Band, BandKind, FxKind, FxSlot};
+use crate::model::{Band, BandKind, FxKind, FxSlot, TONES};
 use nnnoiseless::DenoiseState;
 use std::collections::VecDeque;
 use std::f64::consts::PI;
@@ -39,6 +39,7 @@ pub fn build(slot: &FxSlot) -> Option<Box<dyn Fx>> {
         FxKind::UpwardCompressor => Box::new(Dynamics::new(DynMode::Upward)),
         FxKind::Eq3 => Box::new(Eq3::default()),
         FxKind::ParamEq => Box::new(ParamEq::default()),
+        FxKind::Tone => Box::new(ToneFx::default()),
         FxKind::DeEsser => Box::new(DeEsser::default()),
         FxKind::AutoGain => Box::new(AutoGain::default()),
         FxKind::Saturation => Box::new(Saturation::default()),
@@ -250,6 +251,44 @@ impl Fx for ParamEq {
                 *x = f.tick(*x);
             }
         }
+        0.0
+    }
+}
+
+/// Bänder eines Klangprofils bei gegebener Stärke, dazu der Ausgleich in dB, damit Sprache gleich laut bleibt
+pub fn tone_curve(s: &FxSlot) -> ([Band; 4], f32) {
+    let mut b = TONES[(s.p[0].round() as usize).min(TONES.len() - 1)].bands;
+    b.iter_mut().for_each(|b| b.gain *= s.p[1] * 0.01);
+    let f = b.map(|b| Biquad::from_band(&b));
+    let (mut was, mut now) = (0.0, 0.0);
+    for (hz, db) in crate::setup::THIRDS {
+        // Höhen wirken lauter, als ihr Pegel vermuten lässt
+        let l = db + if hz > 1800.0 { 4.0 } else { 0.0 };
+        was += 10f32.powf(l * 0.1);
+        now += 10f32.powf((l + f.iter().map(|f| f.mag_db(hz)).sum::<f32>()) * 0.1);
+    }
+    (b, 10.0 * (was / now).log10())
+}
+
+#[derive(Default)]
+struct ToneFx {
+    f: [Biquad; 4],
+    cur: Option<f32>,
+    target: f32,
+}
+impl Fx for ToneFx {
+    fn set(&mut self, s: &FxSlot) {
+        let (b, comp) = tone_curve(s);
+        self.f.iter_mut().zip(&b).for_each(|(f, b)| f.retune(Biquad::from_band(b)));
+        self.target = db_to_lin(comp + s.p[2]);
+    }
+    fn process(&mut self, buf: &mut [f32]) -> f32 {
+        let mut g = self.cur.unwrap_or(self.target);
+        for x in buf {
+            g += (self.target - g) * 0.002;
+            *x = self.f.iter_mut().fold(*x, |x, f| f.tick(x)) * g;
+        }
+        self.cur = Some(g);
         0.0
     }
 }
@@ -547,7 +586,14 @@ struct Denoise {
     vad_thr: f32,
     vad_hold: u32,
     gain: f32,
+    /// Wie weit Geflüstertes über der Stille liegen muss (dB), None = Schutz aus
+    soft: Option<f32>,
+    /// Pegel der letzten Frames und der Stille dazwischen
+    recent: [f32; SUSTAIN],
+    floor: f32,
 }
+/// So viele Frames (je 10 ms) muss es ununterbrochen zu hören sein. Tastenschläge sind kürzer.
+const SUSTAIN: usize = 8;
 impl Denoise {
     fn new() -> Self {
         Denoise {
@@ -560,13 +606,27 @@ impl Denoise {
             vad_thr: 0.0,
             vad_hold: 0,
             gain: 1.0,
+            soft: None,
+            recent: [-120.0; SUSTAIN],
+            floor: -60.0,
         }
+    }
+
+    /// Geflüstertes hat keinen Stimmton, das Netz hält es deshalb für Rauschen. Anders als
+    /// Tippen und Klicken hält es aber an, und genau daran wird es hier erkannt.
+    fn whisper(&mut self, wet: &[f32; NF]) -> bool {
+        let l = 10.0 * (wet.iter().map(|v| (v / 32768.0).powi(2)).sum::<f32>() / NF as f32).max(1e-12).log10();
+        self.recent.rotate_left(1);
+        self.recent[SUSTAIN - 1] = l;
+        self.floor = if l < self.floor { self.floor + (l - self.floor) * 0.2 } else { self.floor + 0.005 }.max(-75.0);
+        self.soft.is_some_and(|s| self.recent.iter().all(|v| *v > self.floor + s))
     }
 }
 impl Fx for Denoise {
     fn set(&mut self, s: &FxSlot) {
         self.mix = s.p[0] * 0.01;
         self.vad_thr = s.p[1] * 0.01;
+        self.soft = (s.p[2] > 0.0).then(|| 30.0 - s.p[2] * 0.25);
     }
     fn process(&mut self, buf: &mut [f32]) -> f32 {
         for x in buf {
@@ -577,8 +637,11 @@ impl Fx for Denoise {
                 self.n = 0;
                 let mut wet = [0.0; NF];
                 let vad = self.st.process_frame(&mut wet, &self.inp);
+                let whisper = self.whisper(&wet);
                 if vad >= self.vad_thr {
-                    self.vad_hold = 20; // 200 ms nachlaufen lassen
+                    self.vad_hold = self.vad_hold.max(20); // 200 ms nachlaufen lassen
+                } else if whisper {
+                    self.vad_hold = 40; // überbrückt die Lücken zwischen geflüsterten Silben
                 } else {
                     self.vad_hold = self.vad_hold.saturating_sub(1);
                 }
@@ -686,6 +749,20 @@ pub mod tests {
     }
 
     #[test]
+    fn tone_profiles_shape_but_keep_speech_level() {
+        let t = |k: usize, f: f32| tail_gain(FxKind::Tone, &[k as f32, 100.0, 0.0], f, 0.05);
+        assert!([100.0, 1000.0, 9000.0].iter().all(|f| t(0, *f).abs() < 0.05), "Neutral muss neutral sein");
+        assert!(t(1, 100.0) > t(1, 1000.0) + 4.0, "Bass");
+        assert!(t(3, 3500.0) > t(3, 150.0) + 6.0, "Klar");
+        assert!(t(4, 100.0) > t(4, 900.0) + 6.0 && t(4, 10000.0) > t(4, 900.0) + 6.0, "V-Shape");
+        for k in 0..TONES.len() {
+            let c = tone_curve(&slot(FxKind::Tone, &[k as f32, 150.0, 0.0])).1;
+            assert!(c.abs() < 7.0, "{}: {c} dB", TONES[k].name);
+        }
+        assert!((tail_gain(FxKind::Tone, &[0.0, 100.0, -6.0], 500.0, 0.1) + 6.0).abs() < 0.05);
+    }
+
+    #[test]
     fn gate_and_expander() {
         let g = [-40.0, -46.0, 5.0, 50.0, 50.0, -80.0];
         assert!(tail_gain(FxKind::Gate, &g, 300.0, 0.1).abs() < 0.1);
@@ -757,6 +834,32 @@ pub mod tests {
         let m = out.iter().fold(0f32, |a, v| a.max(v.abs()));
         out.iter_mut().for_each(|v| *v *= 0.5 / m);
         out
+    }
+
+    #[test]
+    fn whisper_is_told_apart_from_typing() {
+        // Anteil der 10-ms-Stücke, die als Geflüstertes gelten: Rauschen, das `len` lang an ist und dann abklingt
+        let share = |len: usize, every: usize, decay: f32, guard: f32| {
+            let mut d = Denoise::new();
+            d.set(&slot(FxKind::Denoise, &[100.0, 60.0, guard]));
+            let mut e = 0.0;
+            let x: Vec<f32> = noise(480_000, 32768.0)
+                .iter()
+                .enumerate()
+                .map(|(i, v)| {
+                    e = if i > 96_000 && i % every < len { 0.01 } else { e * decay };
+                    v * (e + 0.0001)
+                })
+                .collect();
+            let hits = x.chunks_exact(NF).skip(200).filter(|c| d.whisper((*c).try_into().unwrap())).count();
+            hits as f32 / 800.0
+        };
+        // Silben von 250 ms gegen schnelles Tippen mit acht Anschlägen je Sekunde
+        assert!(share(12_000, 16_000, 0.999, 50.0) > 0.4);
+        assert_eq!(share(12_000, 16_000, 0.999, 0.0), 0.0);
+        assert_eq!(share(600, 6_000, 0.9985, 50.0), 0.0);
+        // Gleichmäßiges Rauschen ist kein Flüstern
+        assert_eq!(share(0, 1, 0.0, 50.0), 0.0);
     }
 
     #[test]

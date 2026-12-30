@@ -21,7 +21,13 @@ Mehrere Mikros gleichzeitig landen gemischt im selben Kabel, es heißt dann nur 
 
 ## Auto-Einrichtung
 
-Knopf oben beim Mikro. Fünf kurze Aufnahmen (Stille, Tippen, Mausklicks, Vorlesen, laut sprechen), zusammen rund 35 Sekunden. Daraus entstehen Trittschall- und Brummfilter, Rauschunterdrückung, Gate, EQ, De-Esser, Kompressor und Limiter. MicTool schickt die Aufnahmen durch die fertige Kette, regelt nach und zeigt Vorher- und Nachher-Werte. Vergleichen, dann übernehmen oder verwerfen. Während der Aufnahmen hört dich niemand, gespeichert werden sie nicht.
+Knopf oben beim Mikro. Sechs kurze Aufnahmen (Stille, Tippen, Mausklicks, Vorlesen, Flüstern, laut sprechen), zusammen rund 40 Sekunden. Wer nie flüstert, überspringt diesen Schritt, dann wird strenger gefiltert. Daraus entstehen Trittschall- und Brummfilter, Rauschunterdrückung, Gate, EQ, De-Esser, Kompressor und Limiter. MicTool schickt die Aufnahmen durch die fertige Kette, regelt nach und zeigt Vorher- und Nachher-Werte. Vergleichen, dann übernehmen oder verwerfen. Während der Aufnahmen hört dich niemand, gespeichert werden sie nicht.
+
+## Klang
+
+Neutral, Bass, Warm, Klar, V-Shape oder Radio: ein Klick über der Effektkette, im Schnellzugriff oder am Ende der Auto-Einrichtung. Die Profile ändern nur den Klang, die Sprache bleibt gleich laut. Stärke und Lautstärke lassen sich im Effekt "Klangprofil" regeln.
+
+**Flüstern:** Der "Flüsterschutz" in der Rauschunterdrückung lässt anhaltendes leises Sprechen durch, kurze Geräusche wie Tippen nicht. Höher heißt empfindlicher, 0 schaltet ihn ab.
 
 ## Bedienung
 
@@ -34,7 +40,7 @@ Knopf oben beim Mikro. Fünf kurze Aufnahmen (Stille, Tippen, Mausklicks, Vorles
 
 ## Effekte
 
-Rauschunterdrückung (RNNoise), Rausch-Gate mit Einmessen, Expander, Trittschallfilter, Brummfilter, 3-Band-EQ, parametrischer EQ mit Live-Spektrum, De-Esser, Kompressor, Upward Compressor, Auto-Pegel, Limiter, Verstärkung, Sättigung, Polarität, VST-2.x-Plugins (64 Bit).
+Rauschunterdrückung (RNNoise), Rausch-Gate mit Einmessen, Expander, Trittschallfilter, Brummfilter, 3-Band-EQ, parametrischer EQ mit Live-Spektrum, De-Esser, Kompressor, Upward Compressor, Auto-Pegel, Limiter, Klangprofil, Verstärkung, Sättigung, Polarität, VST-2.x-Plugins (64 Bit).
 
 ## Daten
 
