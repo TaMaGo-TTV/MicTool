@@ -1,7 +1,10 @@
+pub mod apps;
 pub mod cable;
 pub mod core;
+pub mod deep;
 pub mod devices;
 pub mod dsp;
+pub mod echo;
 pub mod engine;
 pub mod hotkeys;
 pub mod model;
@@ -9,6 +12,7 @@ pub mod setup;
 pub mod setup_ui;
 pub mod sound;
 pub mod tray;
+pub mod update;
 pub mod vst;
 pub mod ui;
 pub mod widgets;

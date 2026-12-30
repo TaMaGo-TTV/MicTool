@@ -173,11 +173,17 @@ impl Wizard {
                         self.old = Some(Old { chain: m.chain.clone(), chain_on: m.chain_on });
                         m.chain_on = true;
                         let tone = m.chain.iter().find(|s| s.kind == FxKind::Tone).cloned();
+                        let echo = m.chain.iter().find(|s| s.kind == FxKind::Echo).cloned();
                         cfg.assign_chain(i, o.chain.clone());
                         // Ein selbst gewähltes Klangprofil übersteht die neue Messung
                         if let Some(t) = tone {
                             let n = cfg.tone_mut(i);
                             (n.p, n.enabled) = (t.p, t.enabled);
+                        }
+                        // Die Echo-Unterdrückung hängt von den Lautsprechern ab, die misst hier niemand
+                        if let Some(e) = echo {
+                            let id = cfg.new_id();
+                            cfg.mics[i].chain.insert(0, FxSlot { id, ..e });
                         }
                         self.phase = Phase::Done(Box::new(o));
                     }
@@ -414,6 +420,7 @@ impl Wizard {
             if accent_button(ui, "Übernehmen").clicked() {
                 self.stop(core);
                 self.old = None;
+                cfg.own_choice(i);
                 cfg.mics[i].chain_on = true;
                 end = End::Closed;
             }

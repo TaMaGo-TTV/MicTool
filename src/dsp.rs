@@ -46,7 +46,13 @@ pub fn build(slot: &FxSlot) -> Option<Box<dyn Fx>> {
         FxKind::Gain => Box::new(Gain { cur: 1.0, target: 1.0 }),
         FxKind::Invert => Box::new(Invert),
         FxKind::Limiter => Box::new(Limiter::new()),
-        FxKind::Vst => return None,
+        FxKind::Thump => Box::new(Thump::default()),
+        FxKind::Deep => Box::new(crate::deep::Deep::new()?),
+        FxKind::GraphicEq => Box::new(GraphicEq::default()),
+        FxKind::Tilt => Box::new(Tilt::default()),
+        FxKind::DynEq => Box::new(DynEq::default()),
+        // Echo baut die Engine, weil es mithören muss, was aus den Lautsprechern kommt
+        FxKind::Vst | FxKind::Echo => return None,
     };
     fx.set(slot);
     Some(fx)
@@ -102,6 +108,7 @@ impl Biquad {
             }
             BandKind::LowPass => ((1.0 - cs) / 2.0, 1.0 - cs, (1.0 - cs) / 2.0, 1.0 + al, -2.0 * cs, 1.0 - al),
             BandKind::Notch => (1.0, -2.0 * cs, 1.0, 1.0 + al, -2.0 * cs, 1.0 - al),
+            BandKind::BandPass => (al, 0.0, -al, 1.0 + al, -2.0 * cs, 1.0 - al),
         };
         Biquad { b0: b0 / a0, b1: b1 / a0, b2: b2 / a0, a1: a1 / a0, a2: a2 / a0, z1: 0.0, z2: 0.0 }
     }
@@ -252,6 +259,79 @@ impl Fx for ParamEq {
             }
         }
         0.0
+    }
+}
+
+#[derive(Default)]
+struct GraphicEq {
+    f: [Biquad; 10],
+}
+/// Mittenfrequenz des k-ten Bands im 10-Band-EQ, je eine Oktave auseinander
+pub fn graphic_hz(k: usize) -> f32 {
+    31.25 * (1 << k) as f32
+}
+impl Fx for GraphicEq {
+    fn set(&mut self, s: &FxSlot) {
+        for (k, f) in self.f.iter_mut().enumerate() {
+            f.retune(Biquad::design(BandKind::Peak, graphic_hz(k), s.p[k], 1.2));
+        }
+    }
+    fn process(&mut self, buf: &mut [f32]) -> f32 {
+        for x in buf {
+            *x = self.f.iter_mut().fold(*x, |x, f| f.tick(x));
+        }
+        0.0
+    }
+}
+
+#[derive(Default)]
+struct Tilt {
+    f: [Biquad; 2],
+}
+impl Fx for Tilt {
+    fn set(&mut self, s: &FxSlot) {
+        self.f[0].retune(Biquad::design(BandKind::LowShelf, s.p[1], -s.p[0] * 0.5, 0.4));
+        self.f[1].retune(Biquad::design(BandKind::HighShelf, s.p[1], s.p[0] * 0.5, 0.4));
+    }
+    fn process(&mut self, buf: &mut [f32]) -> f32 {
+        for x in buf {
+            *x = tick2(&mut self.f, *x);
+        }
+        0.0
+    }
+}
+
+/// Glocke, deren Höhe vom Pegel im eigenen Bereich abhängt
+#[derive(Default)]
+struct DynEq {
+    bp: Biquad,
+    thr: f32,
+    max: f32,
+    att: f32,
+    rel: f32,
+    env: f32,
+    gr: f32,
+}
+impl Fx for DynEq {
+    fn set(&mut self, s: &FxSlot) {
+        self.bp.retune(Biquad::design(BandKind::BandPass, s.p[0], 0.0, s.p[1]));
+        self.thr = s.p[2];
+        self.max = s.p[3];
+        self.att = coef(s.p[4]);
+        self.rel = coef(s.p[5]);
+    }
+    fn process(&mut self, buf: &mut [f32]) -> f32 {
+        let fall = coef(20.0);
+        for x in buf {
+            let b = self.bp.tick(*x);
+            let a = b.abs();
+            self.env = if a > self.env { a } else { self.env + (a - self.env) * fall };
+            // 10 dB über der Schwelle wirkt die volle Änderung
+            let t = self.max * ((lin_to_db(self.env) - self.thr) * 0.1).clamp(0.0, 1.0);
+            self.gr += (t - self.gr) * if t.abs() > self.gr.abs() { self.att } else { self.rel };
+            *x += b * (db_to_lin(self.gr) - 1.0);
+        }
+        self.gr
     }
 }
 
@@ -472,6 +552,63 @@ impl Fx for DeEsser {
             *x = tick2(&mut self.lp, *x) + h * db_to_lin(self.gr);
         }
         self.gr
+    }
+}
+
+const THUMP_AHEAD: usize = 240; // 5 ms
+
+/// Tischstöße: Ein Schlag steckt fast nur in den Tiefen, bei Sprache kommen die Mitten mit.
+/// Die Tiefen dürfen deshalb nie weit über den Mitten liegen, was darüber hinausgeht, wird abgesenkt.
+struct Thump {
+    lp: [Biquad; 2],
+    hp: [Biquad; 2],
+    mid: [Biquad; 2],
+    delay: [(f32, f32); THUMP_AHEAD],
+    pos: usize,
+    low_env: f32,
+    mid_env: f32,
+    gr: f32,
+    over: f32,
+    max: f32,
+}
+impl Default for Thump {
+    fn default() -> Self {
+        let f = [Biquad::default(); 2];
+        Thump { lp: f, hp: f, mid: f, delay: [(0.0, 0.0); THUMP_AHEAD], pos: 0, low_env: 0.0, mid_env: 0.0, gr: 0.0, over: 9.0, max: -30.0 }
+    }
+}
+impl Fx for Thump {
+    fn set(&mut self, s: &FxSlot) {
+        for i in 0..2 {
+            self.lp[i].retune(Biquad::design(BandKind::LowPass, s.p[2], 0.0, 0.7071));
+            self.hp[i].retune(Biquad::design(BandKind::HighPass, s.p[2], 0.0, 0.7071));
+            self.mid[i].retune(Biquad::design(BandKind::HighPass, s.p[2] * 1.5, 0.0, 0.7071));
+        }
+        self.over = 18.0 - 0.18 * s.p[0];
+        self.max = s.p[1];
+    }
+    fn process(&mut self, buf: &mut [f32]) -> f32 {
+        // Die Mitten klingen langsam aus: So schützt jeder Vokal die bassigen Laute um ihn herum (m, b, d).
+        // Werte mit examples/stoss.rs an hohen und tiefen Stimmen ausgemessen
+        let (low_fall, mid_fall, down, up) = (coef(25.0), coef(300.0), coef(1.2), coef(50.0));
+        let mut most = 0f32;
+        for x in buf {
+            let (l, h) = (tick2(&mut self.lp, *x), tick2(&mut self.hp, *x));
+            let m = tick2(&mut self.mid, *x).abs();
+            self.low_env = l.abs().max(self.low_env * (1.0 - low_fall));
+            self.mid_env = m.max(self.mid_env * (1.0 - mid_fall));
+            // Unter -52 dB stört nichts, dort soll auch nichts pumpen
+            let t = (lin_to_db(self.mid_env).max(-52.0) + self.over - lin_to_db(self.low_env)).clamp(self.max, 0.0);
+            self.gr += (t - self.gr) * if t < self.gr { down } else { up };
+            most = most.min(self.gr);
+            let (l, h) = std::mem::replace(&mut self.delay[self.pos], (l, h));
+            self.pos = (self.pos + 1) % THUMP_AHEAD;
+            *x = l * db_to_lin(self.gr) + h;
+        }
+        most
+    }
+    fn latency(&self) -> usize {
+        THUMP_AHEAD
     }
 }
 
@@ -712,8 +849,9 @@ pub mod tests {
     fn all_effects_stay_finite() {
         for kind in FxKind::ALL {
             let s = FxSlot::new(kind);
-            if kind == FxKind::Vst {
-                assert!(build(&s).is_none());
+            if build(&s).is_none() {
+                // Deep nur, wenn das KI-Paket fehlt
+                assert!(matches!(kind, FxKind::Vst | FxKind::Echo | FxKind::Deep), "{kind:?}");
                 continue;
             }
             for sig in [noise(48_000, 1.5), vec![0.0; 48_000], sine(200.0, 1.0, 48_000)] {
@@ -760,6 +898,35 @@ pub mod tests {
             assert!(c.abs() < 7.0, "{}: {c} dB", TONES[k].name);
         }
         assert!((tail_gain(FxKind::Tone, &[0.0, 100.0, -6.0], 500.0, 0.1) + 6.0).abs() < 0.05);
+    }
+
+    #[test]
+    fn new_equalizers() {
+        assert!((tail_gain(FxKind::GraphicEq, &[0.0, 0.0, 0.0, 0.0, 0.0, 9.0], 1000.0, 0.05) - 9.0).abs() < 0.2);
+        assert!(tail_gain(FxKind::GraphicEq, &[0.0, 0.0, 0.0, 0.0, 0.0, 9.0], 125.0, 0.05).abs() < 0.5);
+        assert!(tail_gain(FxKind::Tilt, &[8.0, 900.0], 60.0, 0.05) < -2.5 && tail_gain(FxKind::Tilt, &[8.0, 900.0], 12000.0, 0.05) > 2.5);
+        // Dynamisch: laut wird abgesenkt, leise und andere Bereiche bleiben
+        let d = [250.0, 1.2, -34.0, -8.0, 10.0, 150.0];
+        assert!((tail_gain(FxKind::DynEq, &d, 250.0, 0.3) + 8.0).abs() < 0.5);
+        assert!(tail_gain(FxKind::DynEq, &d, 250.0, 0.01).abs() < 0.2);
+        assert!(tail_gain(FxKind::DynEq, &d, 4000.0, 0.3).abs() < 0.5);
+    }
+
+    #[test]
+    fn thump_is_caught_and_voice_stays() {
+        // Schlag: 70 Hz, klingt in 60 ms ab. Stimme: Vokal mit tiefem Grundton
+        let mut x = vowel(105.0, 192_000);
+        x[96_000..].fill(0.0);
+        let hit = |i: usize| 0.4 * (-(i as f32) / 2880.0).exp() * (std::f32::consts::TAU * 70.0 * i as f32 / SR).sin();
+        for i in 0..24_000 {
+            x[144_000 + i] += hit(i);
+        }
+        let y = run(&FxSlot::new(FxKind::Thump), x.clone());
+        let part = |v: &[f32], a: usize, n: usize| rms_db(&v[a..a + n]);
+        let voice = part(&y, 40_240, 48_000) - part(&x, 40_000, 48_000);
+        let thump = part(&y, 144_240, 12_000) - part(&x, 144_000, 12_000);
+        assert!(voice.abs() < 0.5, "Stimme {voice}");
+        assert!(thump < -12.0, "Schlag {thump}");
     }
 
     #[test]

@@ -6,6 +6,7 @@ use crate::devices::{self, DevList};
 use crate::engine::{Engine, SinkInfo, StripShared};
 use crate::model::{Config, FxKind, MicCfg, SoundCfg, VstCfg};
 use crate::sound::Clip;
+use crate::update;
 use crate::vst::VstHost;
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, unbounded};
 use std::collections::HashMap;
@@ -23,6 +24,11 @@ pub enum Cmd {
     AddSounds(Vec<PathBuf>),
     VstPicked { slot: u32, path: PathBuf },
     VstState(u32, VstCfg),
+    /// Einstellungen in eine Datei sichern bzw. daraus laden
+    Backup(PathBuf),
+    Restore(PathBuf),
+    /// Das KI-Paket ist geladen
+    AiReady,
     Quit(Sender<()>),
 }
 
@@ -32,6 +38,7 @@ pub struct View {
     pub devs: DevList,
     pub main: Option<SinkInfo>,
     pub monitor: Option<SinkInfo>,
+    pub echo: Option<SinkInfo>,
     pub message: Option<(String, Instant)>,
     pub sound_errors: HashMap<u32, String>,
 }
@@ -46,9 +53,14 @@ pub struct Core {
     /// Oberfläche nimmt gerade eine Tastenkombination auf
     pub capturing_key: AtomicBool,
     pub ui_open: AtomicBool,
+    /// Auto-Einrichtung läuft: so lange nicht am Klang drehen
+    pub busy: AtomicBool,
     pub dir: PathBuf,
     /// Stand der VB-CABLE-Installation
     pub job: Mutex<Job>,
+    pub update: Mutex<update::State>,
+    /// Stand des KI-Pakets
+    pub ai: Mutex<update::State>,
     on_change: Mutex<Option<Box<dyn Fn() + Send>>>,
 }
 
@@ -80,6 +92,21 @@ fn load_config(dir: &Path) -> (Config, Option<String>) {
     }
 }
 
+fn read_backup(b: &[u8]) -> Result<Config, String> {
+    let v: serde_json::Value = serde_json::from_slice(b).map_err(|e| e.to_string())?;
+    // Fehlende Felder sind erlaubt, deshalb ginge sonst jede JSON-Datei als leere Sicherung durch
+    if !v["mics"].is_array() || !v["next_id"].is_number() {
+        return Err("Es fehlen die Mikrofone.".into());
+    }
+    serde_json::from_value(v).map_err(|e| e.to_string())
+}
+
+/// Beim Programmstart ein bereitliegendes Update einspielen. true = MicTool soll sich beenden.
+pub fn update_on_start(dir: &Path, hidden: bool) -> bool {
+    let (cfg, _) = load_config(dir);
+    update::on_start(dir, cfg.auto_update, hidden || cfg.start_hidden)
+}
+
 fn save_config(dir: &Path, cfg: &Config) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
     let tmp = dir.join("config.json.neu");
@@ -99,6 +126,7 @@ pub fn short_name(full: &str) -> &str {
 impl Core {
     pub fn start(dir: PathBuf) -> Arc<Core> {
         let _ = std::fs::create_dir_all(&dir);
+        crate::deep::set_home(&dir);
         let (mut cfg, mut message) = load_config(&dir);
         let (tx, rx) = unbounded();
         let t2 = tx.clone();
@@ -125,12 +153,28 @@ impl Core {
             version: AtomicU64::new(1),
             capturing_key: AtomicBool::new(false),
             ui_open: AtomicBool::new(false),
+            busy: AtomicBool::new(false),
+            update: Mutex::new(update::waiting(&dir)),
+            ai: Default::default(),
             dir,
             job: Default::default(),
             on_change: Mutex::new(None),
         });
         let c = core.clone();
         std::thread::Builder::new().name("kern".into()).spawn(move || Worker::new(c).run(rx)).unwrap();
+        if update::possible() {
+            let c = core.clone();
+            std::thread::spawn(move || {
+                // Beim Hochfahren gibt es Wichtigeres
+                std::thread::sleep(Duration::from_secs(40));
+                loop {
+                    if c.cfg.lock().unwrap().auto_update {
+                        c.look_for_update();
+                    }
+                    std::thread::sleep(Duration::from_secs(12 * 3600));
+                }
+            });
+        }
         core
     }
 
@@ -187,6 +231,36 @@ impl Core {
         });
     }
 
+    /// Sucht und lädt eine neue Version. Blockiert, also nie vom Oberflächen-Thread aus rufen.
+    pub fn look_for_update(&self) {
+        use update::State::*;
+        {
+            let mut s = self.update.lock().unwrap();
+            if matches!(*s, Checking | Loading(_)) {
+                return;
+            }
+            *s = Checking;
+        }
+        update::check(&self.dir, |s| *self.update.lock().unwrap() = s);
+    }
+
+    /// Lädt das KI-Paket im Hintergrund
+    pub fn install_ai(self: &Arc<Self>) {
+        use update::State::*;
+        {
+            let mut s = self.ai.lock().unwrap();
+            if matches!(*s, Checking | Loading(_)) {
+                return;
+            }
+            *s = Checking;
+        }
+        let c = self.clone();
+        std::thread::spawn(move || {
+            update::get_ai(&c.dir, |s| *c.ai.lock().unwrap() = s);
+            c.send(Cmd::AiReady);
+        });
+    }
+
     pub fn toggle_mute_all(&self) {
         let mut now = false;
         self.edit(|c| {
@@ -225,13 +299,14 @@ struct Worker {
     dirty: Option<Instant>,
     /// Wofür das Kabel zuletzt eingerichtet wurde; None = Geräte haben sich geändert
     cable_key: Option<(Vec<(String, String)>, bool, bool)>,
+    apps_seen: Option<Instant>,
 }
 
 impl Worker {
     fn new(core: Arc<Core>) -> Self {
         let engine = Engine::new(core.vst.clone());
         let beeps = [Arc::new(Clip::beep(false)), Arc::new(Clip::beep(true))];
-        Worker { core, engine, devs: DevList::default(), clips: HashMap::new(), beeps, dirty: None, cable_key: None }
+        Worker { core, engine, devs: DevList::default(), clips: HashMap::new(), beeps, dirty: None, cable_key: None, apps_seen: None }
     }
 
     fn run(mut self, rx: Receiver<Cmd>) {
@@ -290,6 +365,7 @@ impl Worker {
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(_) => return,
             }
+            sync |= self.follow_apps(sync);
             if rescan {
                 // Windows meldet beim Einstecken mehrere Ereignisse kurz hintereinander
                 std::thread::sleep(Duration::from_millis(150));
@@ -309,12 +385,33 @@ impl Worker {
             }
             self.engine.collect_garbage();
             if self.core.ui_open.load(Relaxed) {
-                let (main, monitor) = (self.engine.main_info(), self.engine.monitor_info());
+                let (main, monitor, echo) = (self.engine.main_info(), self.engine.monitor_info(), self.engine.echo_info());
                 let mut v = self.core.view.lock().unwrap();
                 v.main = main;
                 v.monitor = monitor;
+                v.echo = echo;
             }
         }
+    }
+
+    /// Schaltet den Klang um, wenn ein Programm mit eigener Regel startet oder endet
+    fn follow_apps(&mut self, now: bool) -> bool {
+        let used = {
+            let c = self.core.cfg.lock().unwrap();
+            c.rule.is_some() || c.rules.iter().any(|r| r.on)
+        };
+        // Nach einer Änderung an den Regeln schnell reagieren, sonst reicht alle zwei Sekunden
+        let every = Duration::from_millis(if now { 300 } else { 2000 });
+        if !used || self.core.busy.load(Relaxed) || self.apps_seen.is_some_and(|t| t.elapsed() < every) {
+            return false;
+        }
+        self.apps_seen = Some(Instant::now());
+        let running = crate::apps::running();
+        let changed = self.core.cfg.lock().unwrap().follow_apps(&running);
+        if changed {
+            self.dirty.get_or_insert_with(Instant::now);
+        }
+        changed
     }
 
     fn save(&mut self) {
@@ -448,6 +545,33 @@ impl Worker {
             }
             Cmd::VstPicked { slot, path } => self.set_vst(slot, VstCfg { path: path.to_string_lossy().into(), ..Default::default() }),
             Cmd::VstState(slot, state) => self.set_vst(slot, state),
+            Cmd::Backup(path) => {
+                let c = self.core.cfg.lock().unwrap().for_backup();
+                let r = serde_json::to_vec_pretty(&c).map_err(std::io::Error::from).and_then(|b| std::fs::write(&path, b));
+                self.core.say(match r {
+                    Ok(()) => format!("Einstellungen gesichert: {}", path.display()),
+                    Err(e) => format!("Sichern hat nicht geklappt: {e}"),
+                });
+            }
+            Cmd::Restore(path) => {
+                let new = std::fs::read(&path).map_err(|e| e.to_string()).and_then(|b| read_backup(&b));
+                match new {
+                    Ok(new) => {
+                        // Für den Fall, dass es die falsche Datei war
+                        let old = self.core.cfg.lock().unwrap().clone();
+                        let _ = serde_json::to_vec_pretty(&old).map(|b| std::fs::write(self.core.dir.join("config.vorher.json"), b));
+                        self.core.cfg.lock().unwrap().restore(new);
+                        self.rescan();
+                        self.core.touch();
+                        self.core.say("Einstellungen geladen. Die bisherigen liegen als config.vorher.json im Einstellungsordner.");
+                    }
+                    Err(e) => self.core.say(format!("Das ist keine Sicherung von MicTool: {e}")),
+                }
+            }
+            Cmd::AiReady => {
+                self.engine.rebuild(FxKind::Deep);
+                self.apply();
+            }
             Cmd::Sync | Cmd::Rescan | Cmd::Quit(_) => {}
         }
     }
@@ -572,7 +696,10 @@ mod tests {
         c.sounds.push(SoundCfg { id: 4, name: "Tröt".into(), ..Default::default() });
         save_config(&dir, &c).unwrap();
         let (back, msg) = load_config(&dir);
-        assert_eq!((back.sounds, back.next_id, msg), (c.sounds, 5, None));
+        assert_eq!((back.sounds, back.next_id, msg), (c.sounds.clone(), 5, None));
+        let b = serde_json::to_vec(&c.for_backup()).unwrap();
+        assert_eq!(read_backup(&b).unwrap().sounds, c.sounds);
+        assert!(read_backup(b"{}").is_err() && read_backup(b"[1]").is_err() && read_backup(b"x").is_err());
         std::fs::write(dir.join("config.json"), "{kaputt").unwrap();
         let (_, msg) = load_config(&dir);
         assert!(msg.is_some() && dir.join("config.defekt.json").exists());

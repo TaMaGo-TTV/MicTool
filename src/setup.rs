@@ -374,6 +374,8 @@ pub fn analyse(t: &Takes) -> Result<Outcome, String> {
         (lo * 0.7).clamp(60.0, 120.0).round()
     });
     chain.push(FxSlot::with(FxKind::LowCut, &[cut]));
+    chain.push(FxSlot::new(FxKind::Thump));
+    notes.push("Dumpfe Schläge auf den Tisch fängt der Tischstoß-Filter ab.".into());
     if let Some((f, h)) = find_hum(&t.quiet) {
         notes.push(format!("Netzbrummen mit {f:.0} Hz gefunden und herausgefiltert."));
         chain.push(FxSlot::with(FxKind::Hum, &[f, (h as f32).clamp(2.0, 10.0), 30.0]));

@@ -619,6 +619,41 @@ fn capture(dev: &str, raw: bool, pick: ChannelPick, stop: &AtomicBool, p: &mut P
     Ok(())
 }
 
+/// Hört mit, was auf einem Wiedergabegerät läuft, und verteilt es an die Echo-Unterdrückungen
+fn loopback(dev: &str, stop: &AtomicBool, sh: &SinkShared, to: &Mutex<Vec<Producer<f32>>>, pause: &AtomicBool) -> Result<(), WasapiError> {
+    let mut client = DeviceEnumerator::new()?.get_device(dev)?.get_iaudioclient()?;
+    let fmt = WaveFormat::new(32, 32, SampleType::Float, SR as usize, 2, None);
+    let mode = StreamMode::EventsShared { autoconvert: true, buffer_duration_hns: 400_000 };
+    client.initialize_client(&fmt, Direction::Capture, mode, None)?;
+    let event = client.set_get_eventhandle()?;
+    let cap = client.get_audiocaptureclient()?;
+    let mut bytes = vec![0u8; client.get_buffer_size()? as usize * 8];
+    let mut mono: Vec<f32> = Vec::with_capacity(bytes.len() / 8);
+    client.start_stream()?;
+    sh.status.store(ST_RUN, Relaxed);
+    while !stop.load(Relaxed) {
+        let _ = event.wait_for_event(200);
+        while let Some(n) = cap.get_next_packet_size()?.filter(|n| *n > 0) {
+            if bytes.len() < n as usize * 8 {
+                bytes.resize(n as usize * 8, 0);
+            }
+            let (got, info) = cap.read_from_device(&mut bytes)?;
+            if got == 0 {
+                break;
+            }
+            let g = if info.flags.silent || pause.load(Relaxed) { 0.0 } else { 0.5 };
+            mono.clear();
+            mono.extend(bytes[..got as usize * 8].chunks_exact(8).map(|f| if g == 0.0 { 0.0 } else { as_f32(f).sum::<f32>() * g }));
+            sh.peak.raise(peak(&mono));
+            let mut to = to.lock().unwrap();
+            to.retain(|p| !p.is_abandoned());
+            to.iter_mut().for_each(|p| push_ring(p, mono.iter().copied()));
+        }
+    }
+    let _ = client.stop_stream();
+    Ok(())
+}
+
 fn playback(dev: &str, stop: &AtomicBool, m: &mut Mixer) -> Result<(), WasapiError> {
     let device = DeviceEnumerator::new()?.get_device(dev)?;
     let mut client = device.get_iaudioclient()?;
@@ -680,6 +715,10 @@ pub struct Engine {
     main_id: Option<String>,
     monitor_id: Option<String>,
     hold: HashMap<String, Instant>,
+    /// Mithören für die Echo-Unterdrückung: Gerät und Thread, nur solange sie jemand braucht
+    listen: Option<(String, Worker, Arc<SinkShared>)>,
+    listeners: Arc<Mutex<Vec<Producer<f32>>>>,
+    listen_pause: Arc<AtomicBool>,
 }
 
 /// Was die Oberfläche über einen Ausgang wissen will
@@ -690,6 +729,18 @@ pub struct SinkInfo {
     pub peak: f32,
     pub underruns: u32,
     pub playing: Vec<(u32, f32)>,
+}
+
+impl SinkInfo {
+    fn of(s: &SinkShared) -> Self {
+        SinkInfo {
+            status: s.status.load(Relaxed),
+            error: s.error.lock().unwrap().clone(),
+            peak: s.peak.take(),
+            underruns: s.underruns.load(Relaxed),
+            playing: s.playing.lock().unwrap().clone(),
+        }
+    }
 }
 
 impl Engine {
@@ -706,6 +757,9 @@ impl Engine {
             main_id: None,
             monitor_id: None,
             hold: HashMap::new(),
+            listen: None,
+            listeners: Default::default(),
+            listen_pause: Default::default(),
         }
     }
 
@@ -720,14 +774,11 @@ impl Engine {
         self.info(self.monitor_id.as_ref()?)
     }
     fn info(&self, id: &str) -> Option<SinkInfo> {
-        let s = &self.sinks.get(id)?.sh;
-        Some(SinkInfo {
-            status: s.status.load(Relaxed),
-            error: s.error.lock().unwrap().clone(),
-            peak: s.peak.take(),
-            underruns: s.underruns.load(Relaxed),
-            playing: s.playing.lock().unwrap().clone(),
-        })
+        Some(SinkInfo::of(&self.sinks.get(id)?.sh))
+    }
+    /// Was die Echo-Unterdrückung gerade von den Lautsprechern mithört
+    pub fn echo_info(&self) -> Option<SinkInfo> {
+        self.listen.as_ref().map(|l| SinkInfo::of(&l.2))
     }
 
     /// Bringt laufende Threads in Einklang mit der Konfiguration. Startet nur neu, was sich geändert hat.
@@ -769,6 +820,25 @@ impl Engine {
             wants.push(Want { mic, dev: dev.id.clone(), main, monitor });
         }
 
+        // Echo kommt aus den Lautsprechern, also vom Standardgerät und nicht unbedingt vom Abhörgerät
+        let echo = wants.iter().any(|w| w.mic.chain_on && w.mic.chain.iter().any(|s| s.enabled && s.kind == FxKind::Echo));
+        let speakers = devs.monitor_out(&None).filter(|_| echo).map(|d| d.id.clone());
+        // Wer sich selbst abhört, dessen Stimme liefe sonst als vermeintliches Echo mit
+        self.listen_pause.store(wants.iter().any(|w| w.monitor.is_some() && w.monitor == speakers), Relaxed);
+        if self.listen.as_ref().map(|l| &l.0) != speakers.as_ref() {
+            self.listen = None;
+            if let Some(dev) = speakers.clone() {
+                let (to, pause, d) = (self.listeners.clone(), self.listen_pause.clone(), dev.clone());
+                let sh = Arc::new(SinkShared::default());
+                let s2 = sh.clone();
+                let w = Worker::spawn("echo", move |stop| {
+                    rt_thread_setup();
+                    keep_open(&stop, &s2.status, &s2.error, || loopback(&d, &stop, &s2, &to, &pause));
+                });
+                self.listen = Some((dev, w, sh));
+            }
+        }
+
         // Nicht mehr gebrauchte Mikros stoppen
         let ids: HashSet<u32> = wants.iter().map(|w| w.mic.id).collect();
         let gone: Vec<u32> = self
@@ -794,6 +864,8 @@ impl Engine {
         self.hold.retain(|_, t| *t > now);
         let mut need: HashSet<String> = self.hold.keys().cloned().collect();
         need.extend(wants.iter().flat_map(|w| [w.main.clone(), w.monitor.clone()]).flatten());
+        // Offen halten: Windows liefert beim Mithören sonst nichts, solange kein Programm Ton abspielt
+        need.extend(speakers);
         need.retain(|id| devs.outputs.iter().any(|d| d.id == *id));
         let dead: Vec<String> = self.sinks.keys().filter(|k| !need.contains(*k)).cloned().collect();
         for k in dead {
@@ -919,6 +991,10 @@ impl Engine {
                     None
                 } else if s.kind == FxKind::Vst {
                     self.vst.load(s)
+                } else if s.kind == FxKind::Echo {
+                    let (p, c) = RingBuffer::new(SR as usize / 2);
+                    self.listeners.lock().unwrap().push(p);
+                    Some(Box::new(crate::echo::Echo::new(c)) as Box<dyn Fx>)
                 } else {
                     dsp::build(s)
                 };
@@ -934,6 +1010,11 @@ impl Engine {
             let _ = strip.tx.send(StripMsg::Params(m));
         }
         strip.chain = want.to_vec();
+    }
+
+    /// Effekte dieser Art beim nächsten `apply` neu erzeugen, etwa weil das KI-Paket jetzt da ist
+    pub fn rebuild(&mut self, kind: FxKind) {
+        self.strips.values_mut().for_each(|s| s.chain.retain(|f| f.kind != kind));
     }
 
     /// Spielt einen Sound auf Hauptausgang und Abhöre.

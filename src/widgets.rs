@@ -242,6 +242,30 @@ pub fn tone_sliders(ui: &mut Ui, cfg: &mut Config, mic: usize) {
     }
 }
 
+/// Zehn senkrechte Schieber. Doppelklick auf die Frequenz stellt ein Band auf 0.
+pub fn graphic_eq(ui: &mut Ui, p: &mut [f32]) {
+    let specs = FxKind::GraphicEq.specs();
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        for (v, s) in p.iter_mut().zip(specs) {
+            let flat = v.abs() < 0.05;
+            let (r, _) = ui.allocate_exact_size(vec2(48.0, 244.0), Sense::hover());
+            ui.painter().text(r.center_top() + vec2(0.0, 8.0), Align2::CENTER_CENTER, if flat { "0".into() } else { format!("{v:+.1}") }, FontId::proportional(12.0), if flat { DIM } else { TEXT });
+            let name = Rect::from_center_size(r.center_bottom() - vec2(0.0, 10.0), vec2(50.0, 20.0));
+            ui.painter().text(name.center(), Align2::CENTER_CENTER, s.name, FontId::proportional(12.0), TEXT);
+            if ui.interact(name, ui.scope_id().with(s.name), Sense::click()).on_hover_text("Doppelklick: auf 0 stellen").double_clicked() {
+                *v = 0.0;
+            }
+            let bar = Rect::from_center_size(r.center(), vec2(ui.spacing().interact_size.y.max(18.0), 196.0));
+            let mut ui = ui.new_child(egui::UiBuilder::new().id_salt(("band", s.name)).max_rect(bar));
+            ui.spacing_mut().slider_width = 196.0;
+            let r = ui.add(egui::Slider::new(v, s.min..=s.max).vertical().show_value(false).trailing_fill(false).step_by(0.5));
+            r.widget_info(|| egui::WidgetInfo::slider(true, *v as f64, format!("{} Hz", s.name)));
+        }
+    });
+    hint(ui, "Frequenzen in Hz, je Band bis zu 12 dB.");
+}
+
 /// Einzeiliger Text, der bei Platzmangel mit "…" endet
 pub fn text_elided(ui: &Ui, left_center: Pos2, width: f32, text: &str, size: f32, color: Color32) {
     let mut job = egui::text::LayoutJob::simple_singleline(text.into(), FontId::proportional(size), color);

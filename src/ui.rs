@@ -7,7 +7,8 @@ use crate::engine::{ST_RUN, ST_WAIT, StripShared, TEST_LIVE, TEST_PLAY, TEST_REC
 use crate::hotkeys::{self, Capture};
 use crate::model::*;
 use crate::setup_ui::{End, Wizard};
-use crate::tray::{UiCmd, load_chain};
+use crate::tray::UiCmd;
+use crate::update;
 use crate::widgets::*;
 use crossbeam_channel::Receiver;
 use eframe::egui::{
@@ -49,6 +50,10 @@ pub struct App {
     calibrate: Option<(u32, Instant, f32)>,
     autostart: bool,
     wizard: Option<Wizard>,
+    /// Programme mit Fenster, für die Auswahl bei den Profilen
+    apps: (Option<Instant>, Vec<String>),
+    get_ai: bool,
+    speakers: f32,
     shot: Option<(std::path::PathBuf, u32)>,
 }
 
@@ -116,6 +121,7 @@ pub fn run(core: Arc<Core>, rx: Receiver<UiCmd>, cmd: UiCmd, on_ctx: impl FnOnce
     );
     core.ui_open.store(false, Relaxed);
     core.capturing_key.store(false, Relaxed);
+    core.busy.store(false, Relaxed);
     // Testschleifen nie unbemerkt weiterlaufen lassen
     for s in core.strips.lock().unwrap().values() {
         s.tap_on.store(false, Relaxed);
@@ -141,6 +147,16 @@ fn pick(core: &Arc<Core>, title: &str, filter: (&str, &[&str]), done: impl FnOnc
     std::thread::spawn(move || {
         if let Some(f) = d.pick_files() {
             done(&core, f);
+        }
+    });
+}
+
+fn save_as(core: &Arc<Core>) {
+    let core = core.clone();
+    let d = rfd::FileDialog::new().set_title("Einstellungen sichern").add_filter("MicTool-Sicherung", &["json"]).set_file_name("MicTool-Sicherung.json");
+    std::thread::spawn(move || {
+        if let Some(f) = d.save_file() {
+            core.send(Cmd::Backup(f));
         }
     });
 }
@@ -178,6 +194,7 @@ impl eframe::App for App {
             s.tap_on.store(false, Relaxed);
         }
 
+        core.busy.store(self.wizard.is_some(), Relaxed);
         let mut cfg = core.cfg.lock().unwrap();
         let before = cfg.clone();
         if self.flyout {
@@ -220,6 +237,9 @@ impl App {
             calibrate: None,
             autostart: core::autostart(),
             wizard: None,
+            apps: (None, vec![]),
+            get_ai: false,
+            speakers: 0.0,
             shot: std::env::var_os("MICTOOL_SHOT").map(|p| (p.into(), 0)),
         };
         if let Page::Mic(id) = page {
@@ -228,7 +248,7 @@ impl App {
         // Nur für automatische Bildschirmfotos: "sounds", "settings", "setup", "result", "output", "input"
         match std::env::var("MICTOOL_PAGE").as_deref() {
             Ok("sounds") => app.page = Page::Sounds,
-            Ok("settings") => app.page = Page::Settings,
+            Ok("settings" | "settings2") => app.page = Page::Settings,
             Ok(p @ ("setup" | "result")) => {
                 if let Page::Mic(id) = app.page {
                     app.wizard = Some(if p == "setup" { Wizard::new(id) } else { Wizard::demo(id) });
@@ -369,6 +389,12 @@ impl App {
                     self.page = p;
                 }
             }
+            if let update::State::Ready(v) = &*self.core.update.lock().unwrap() {
+                let b = egui::Button::new(RichText::new(format!("Update auf {v} installieren")).color(ON_ACCENT).family(bold())).fill(ACCENT);
+                if ui.add_sized([ui.available_width(), 34.0], b).on_hover_text("Dauert ein paar Sekunden. MicTool startet danach von selbst wieder.").clicked() {
+                    install_update(&self.core);
+                }
+            }
         });
     }
 
@@ -420,6 +446,9 @@ impl App {
             return;
         }
 
+        if let Some(r) = &cfg.rule {
+            hint(ui, &format!("Profil für {} ist aktiv: {}. Endet das Programm, gilt wieder dein normaler Klang.", crate::apps::title(&r.exe), act_name(&r.act)));
+        }
         if tone_row(ui, cfg, i) {
             self.sel = cfg.mics[i].chain.iter().find(|s| s.kind == FxKind::Tone).map_or(Sel::Input, |s| Sel::Fx(s.id));
         }
@@ -538,7 +567,8 @@ impl App {
                 });
             });
         if let Some(n) = load {
-            load_chain(cfg, i, &n);
+            cfg.load_chain(i, &n);
+            cfg.own_choice(i);
             let c = &cfg.mics[i].chain;
             self.sel = c.iter().find(|s| s.kind == FxKind::ParamEq).or(c.first()).map_or(Sel::Input, |s| Sel::Fx(s.id));
             egui::Popup::close_all(ui.ctx());
@@ -659,7 +689,19 @@ impl App {
             self.sel = Sel::Fx(s.id);
             let c = &mut cfg.mics[i].chain;
             // Ein Limiter am Ende soll am Ende bleiben
-            let at = if c.last().is_some_and(|l| l.kind == FxKind::Limiter) && k != FxKind::Limiter { c.len() - 1 } else { c.len() };
+            let end = if c.last().is_some_and(|l| l.kind == FxKind::Limiter) && k != FxKind::Limiter { c.len() - 1 } else { c.len() };
+            let after = |kinds: &[FxKind]| c.iter().rposition(|s| kinds.contains(&s.kind)).map_or(0, |p| p + 1);
+            let at = match k {
+                // Muss das Mikrofon hören, wie es ist
+                FxKind::Echo => 0,
+                FxKind::Thump => after(&[FxKind::Echo, FxKind::LowCut]),
+                FxKind::Deep => {
+                    // Zweimal entrauschen kostet nur Klang
+                    c.iter_mut().filter(|s| s.kind == FxKind::Denoise).for_each(|s| s.enabled = false);
+                    c.iter().position(|s| s.kind == FxKind::Denoise).unwrap_or_else(|| c.iter().rposition(|s| [FxKind::Echo, FxKind::LowCut, FxKind::Thump].contains(&s.kind)).map_or(0, |p| p + 1))
+                }
+                _ => end,
+            };
             c.insert(at, s);
         }
         ui.add_space(4.0);
@@ -670,6 +712,8 @@ impl App {
 
     fn fx_detail(&mut self, ui: &mut Ui, mic: &mut MicCfg, k: usize, sh: &StripShared) {
         let level = self.levels.get(&mic.id).map_or(0.0, |l| l.0);
+        let on = |c: &[FxSlot], k: FxKind| c.iter().any(|s| s.kind == k && s.enabled);
+        let twice = on(&mic.chain, FxKind::Denoise) && on(&mic.chain, FxKind::Deep);
         let s = &mut mic.chain[k];
         let mut remove = false;
         ui.horizontal(|ui| {
@@ -687,6 +731,14 @@ impl App {
         ui.add_space(8.0);
 
         if s.kind == FxKind::ParamEq {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new("Vorlage").color(DIM));
+                for (n, b) in &EQ_TEMPLATES {
+                    if chip(ui, n, s.bands[..] == b[..]).clicked() {
+                        s.bands = b.to_vec();
+                    }
+                }
+            });
             sh.tap_on.store(true, Relaxed);
             self.spectrum.update(&sh.pre.read());
             eq_graph(ui, &mut s.bands, &mut self.band, &self.spectrum.bins);
@@ -710,6 +762,8 @@ impl App {
                 }
                 param(ui, &sp("Güte (Schmalheit)", "Q", 0.1, 20.0, 1.0, true), &mut b.q);
             }
+        } else if s.kind == FxKind::GraphicEq {
+            graphic_eq(ui, &mut s.p);
         } else if s.kind == FxKind::Vst {
             self.vst_detail(ui, s);
         } else if s.kind == FxKind::Tone {
@@ -743,6 +797,26 @@ impl App {
                 meter(ui, vec2(ui.available_width().min(560.0), 12.0), level, &[(s.p[0], TEXT), (s.p[1], DIM)]);
                 self.calibrate_gate(ui, s, level);
             }
+            FxKind::Echo => {
+                let echo = self.core.view.lock().unwrap().echo.clone();
+                match echo {
+                    Some(e) if e.status == ST_WAIT => {
+                        ui.label(RichText::new(format!("Die Lautsprecher lassen sich nicht mithören: {}", e.error)).color(RED));
+                    }
+                    Some(e) => {
+                        self.speakers = (self.speakers * 0.86).max(e.peak);
+                        ui.label("Hört dein Standard-Wiedergabegerät in Windows mit:");
+                        meter(ui, vec2(ui.available_width().min(560.0), 8.0), self.speakers, &[]);
+                    }
+                    None => {}
+                }
+                hint(ui, "Die ersten Sekunden lernt der Filter noch. Hörst du dich gerade selbst ab, macht er Pause. Schalte die Echo-Unterdrückung in Discord dann aus, doppelt klingt es schlechter.");
+            }
+            FxKind::Deep if !crate::deep::present() => self.ai_package(ui),
+            FxKind::Denoise | FxKind::Deep if twice => {
+                ui.add_space(4.0);
+                ui.label(RichText::new("Normale und KI-Rauschunterdrückung laufen beide. Schalte eine davon aus, sonst leidet deine Stimme.").color(ACCENT));
+            }
             FxKind::Expander | FxKind::Compressor | FxKind::UpwardCompressor => {
                 ui.add_space(6.0);
                 ui.label("Eingangspegel und Schwelle");
@@ -752,7 +826,7 @@ impl App {
         }
         if let Some(v) = sh.meters.lock().unwrap().get(&s.id).map(|m| m.get()) {
             use FxKind::*;
-            if matches!(s.kind, Gate | Expander | Compressor | UpwardCompressor | DeEsser | AutoGain | Limiter) {
+            if matches!(s.kind, Gate | Expander | Compressor | UpwardCompressor | DeEsser | AutoGain | Limiter | Thump | DynEq) {
                 ui.add_space(4.0);
                 ui.label(RichText::new(format!("Regelt gerade {:+.1} dB", if v.abs() < 0.05 { 0.0 } else { v })).color(DIM));
             }
@@ -1017,7 +1091,11 @@ impl App {
     // ------------------------------------------------------------ Einstellungen
 
     fn settings_page(&mut self, ui: &mut Ui, cfg: &mut Config, view: &View) {
-        ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+        let mut area = ScrollArea::vertical().auto_shrink(false);
+        if self.shot.is_some() && std::env::var("MICTOOL_PAGE").is_ok_and(|p| p == "settings2") {
+            area = area.vertical_scroll_offset(560.0);
+        }
+        area.show(ui, |ui| {
             ui.heading("Einstellungen");
             section(ui, "Audiogeräte");
             let auto = |d: Option<&DevInfo>| d.map_or("nichts gefunden".to_string(), |d| short_name(&d.name).to_string());
@@ -1043,6 +1121,7 @@ impl App {
             self.key_row(ui, "Alle stumm", &mut cfg.mute_all_key, ("alle", 0));
             self.key_row(ui, "Sounds stoppen", &mut cfg.stop_sounds_key, ("stopp", 0));
             toggle_row(ui, &mut cfg.mute_beep, "Ton beim Stummschalten", "Nur du hörst ihn, tief für stumm und hoch für offen.");
+            self.rules(ui, cfg);
             section(ui, "Start");
             if toggle_row(ui, &mut self.autostart, "Mit Windows starten", "Startet unsichtbar im Infobereich.") {
                 core::set_autostart(self.autostart);
@@ -1065,14 +1144,150 @@ impl App {
             if let Some(k) = gone {
                 cfg.mics.remove(k);
             }
-            section(ui, "Daten");
+            section(ui, "Sicherung");
             ui.horizontal(|ui| {
+                if ui.button("Einstellungen sichern").clicked() {
+                    save_as(&self.core);
+                }
+                if ui.button("Sicherung laden").clicked() {
+                    pick(&self.core, "Sicherung laden", ("MicTool-Sicherung", &["json"]), |c, mut f| c.send(Cmd::Restore(f.swap_remove(0))));
+                }
                 if ui.button("Einstellungsordner öffnen").clicked() {
                     open_url(&self.core.dir.to_string_lossy());
                 }
-                hint(ui, &format!("Version {}", env!("CARGO_PKG_VERSION")));
+            });
+            hint(ui, "Enthält Effekte, Presets, Tasten, Profile und Soundboard. Die Audiodateien selbst sind nicht dabei.");
+            self.updates(ui, cfg);
+        });
+    }
+
+    /// Der Download-Knopf im Effekt, solange das KI-Paket fehlt
+    fn ai_package(&mut self, ui: &mut Ui) {
+        ui.add_space(6.0);
+        ui.label(RichText::new("Dafür fehlt noch das KI-Paket. Bis dahin lässt dieser Effekt den Ton unverändert durch.").color(ACCENT));
+        ui.horizontal(|ui| match &*self.core.ai.lock().unwrap() {
+            update::State::Checking | update::State::Loading(_) => {
+                ui.spinner();
+                ui.label("KI-Paket wird geladen ...");
+            }
+            s => {
+                if accent_button(ui, "KI-Paket herunterladen").clicked() {
+                    // Erst nach dem Zeichnen, der Stand ist hier noch gesperrt
+                    self.get_ai = true;
+                }
+                if let update::State::Failed(e) = s {
+                    ui.label(RichText::new(e).small().color(RED));
+                }
+            }
+        });
+        if std::mem::take(&mut self.get_ai) {
+            self.core.install_ai();
+        }
+    }
+
+    fn rules(&mut self, ui: &mut Ui, cfg: &mut Config) {
+        section(ui, "Profile je Programm");
+        hint(ui, "Solange das Programm läuft, gilt sein Klang für alle aktiven Mikros. Laufen mehrere, zählt das oberste.");
+        let presets: Vec<String> = builtin_chains().iter().map(|(n, _)| n.to_string()).chain(cfg.chain_presets.iter().map(|p| p.name.clone())).collect();
+        let mut gone = None;
+        for (k, r) in cfg.rules.iter_mut().enumerate() {
+            ui.push_id(("regel", k), |ui| {
+                ui.horizontal(|ui| {
+                    toggle(ui, &mut r.on, &r.exe);
+                    let (b, _) = ui.allocate_exact_size(vec2(170.0, 28.0), Sense::hover());
+                    text_elided(ui, b.left_center(), b.width(), crate::apps::title(&r.exe), 14.0, TEXT);
+                    ComboBox::from_id_salt("was").width(230.0).selected_text(act_name(&r.act)).show_ui(ui, |ui| {
+                        for (k, t) in TONES.iter().enumerate() {
+                            ui.selectable_value(&mut r.act, RuleAct::Tone(k), act_name(&RuleAct::Tone(k))).on_hover_text(t.hint);
+                        }
+                        ui.separator();
+                        for n in &presets {
+                            let a = RuleAct::Preset(n.clone());
+                            let t = act_name(&a);
+                            ui.selectable_value(&mut r.act, a, t);
+                        }
+                    });
+                    if icon_button(ui, ic::DEL, None, "Profil entfernen").clicked() {
+                        gone = Some(k);
+                    }
+                    if cfg.rule.as_ref().is_some_and(|a| a.exe == r.exe) {
+                        ui.label(RichText::new("aktiv").small().color(GREEN));
+                    }
+                });
+            });
+        }
+        if let Some(k) = gone {
+            cfg.rules.remove(k);
+        }
+        ui.horizontal(|ui| {
+            ui.menu_button("Programm hinzufügen", |ui| {
+                ui.set_min_width(240.0);
+                if self.apps.0.is_none_or(|t| t.elapsed().as_secs() > 2) {
+                    self.apps = (Some(Instant::now()), crate::apps::with_window());
+                }
+                ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+                    for n in &self.apps.1 {
+                        let new = !cfg.rules.iter().any(|r| r.exe == *n);
+                        if new && ui.button(crate::apps::title(n)).clicked() {
+                            cfg.rules.push(AppRule { on: true, exe: n.clone(), act: RuleAct::Tone(3) });
+                            ui.close();
+                        }
+                    }
+                });
+                ui.separator();
+                if ui.button("Datei auswählen ...").clicked() {
+                    pick(&self.core, "Programm auswählen", ("Programm", &["exe"]), |c, f| {
+                        let names: Vec<_> = f.iter().filter_map(|p| Some(p.file_name()?.to_string_lossy().to_lowercase())).collect();
+                        c.edit(|c| {
+                            for exe in names {
+                                if !c.rules.iter().any(|r| r.exe == exe) {
+                                    c.rules.push(AppRule { on: true, exe, act: RuleAct::Tone(3) });
+                                }
+                            }
+                        });
+                    });
+                    ui.close();
+                }
             });
         });
+    }
+
+    fn updates(&mut self, ui: &mut Ui, cfg: &mut Config) {
+        section(ui, "Updates");
+        let state = self.core.update.lock().unwrap().clone();
+        let possible = update::possible();
+        ui.horizontal(|ui| {
+            ui.label(format!("Version {}", env!("CARGO_PKG_VERSION")));
+            use update::State::*;
+            match &state {
+                Checking => {
+                    ui.spinner();
+                    ui.label("Suche ...");
+                }
+                Loading(v) => {
+                    ui.spinner();
+                    ui.label(format!("Version {v} wird geladen ..."));
+                }
+                Ready(v) => {
+                    if accent_button(ui, &format!("Version {v} installieren")).clicked() {
+                        install_update(&self.core);
+                    }
+                }
+                _ if possible => {
+                    if ui.button("Nach Updates suchen").clicked() {
+                        let c = self.core.clone();
+                        std::thread::spawn(move || c.look_for_update());
+                    }
+                    match &state {
+                        Current => ui.label(RichText::new("Du hast die neueste Version.").small().color(GREEN)),
+                        Failed(e) => ui.label(RichText::new(e).small().color(ACCENT)),
+                        _ => ui.label(""),
+                    };
+                }
+                _ => hint(ui, "Updates gibt es nur in der installierten Fassung."),
+            }
+        });
+        toggle_row(ui, &mut cfg.auto_update, "Automatisch aktualisieren", "Lädt neue Versionen im Hintergrund und spielt sie beim nächsten Start von MicTool ein, nie mittendrin.");
     }
 
     // ------------------------------------------------------------ Schnellzugriff
@@ -1148,6 +1363,19 @@ impl App {
             });
         });
         ui.add_space(2.0);
+    }
+}
+
+fn act_name(a: &RuleAct) -> String {
+    match a {
+        RuleAct::Tone(k) => format!("Klang: {}", TONES[(*k).min(TONES.len() - 1)].name),
+        RuleAct::Preset(n) => format!("Preset: {n}"),
+    }
+}
+
+fn install_update(core: &Arc<Core>) {
+    if let Err(e) = update::install(&core.dir, false) {
+        core.say(e);
     }
 }
 

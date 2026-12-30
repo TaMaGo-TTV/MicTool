@@ -101,14 +101,6 @@ fn menu(cfg: &Config) -> Menu {
     m
 }
 
-pub fn load_chain(cfg: &mut Config, mic: usize, name: &str) {
-    let own = cfg.chain_presets.iter().find(|p| p.name == name).map(|p| p.chain.clone());
-    let chain = own.or_else(|| builtin_chains().into_iter().find(|(n, _)| *n == name).map(|(_, c)| c));
-    if let Some(c) = chain {
-        cfg.assign_chain(mic, c);
-    }
-}
-
 fn on_menu(core: &Core, ui: &UiSender, id: &str) {
     let mut it = id.splitn(3, ':');
     let (what, mic, arg) = (it.next().unwrap_or(""), it.next().and_then(|m| m.parse::<u32>().ok()), it.next().unwrap_or(""));
@@ -123,7 +115,10 @@ fn on_menu(core: &Core, ui: &UiSender, id: &str) {
             match what {
                 "mon" => c.mics[i].monitor ^= true,
                 "fx" => c.mics[i].chain_on ^= true,
-                "chain" => load_chain(c, i, arg),
+                "chain" => {
+                    c.load_chain(i, arg);
+                    c.own_choice(i);
+                }
                 _ => {}
             }
         }),
@@ -229,7 +224,7 @@ mod tests {
         }
         let mut c = Config::default();
         c.mics.push(Default::default());
-        load_chain(&mut c, 0, "Laute Tastatur");
+        c.load_chain(0, "Laute Tastatur");
         assert_eq!(c.mics[0].chain.len(), 5);
         let ids: std::collections::HashSet<_> = c.mics[0].chain.iter().map(|s| s.id).collect();
         assert_eq!(ids.len(), 5);

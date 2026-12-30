@@ -57,6 +57,9 @@ fn main() {
     }
     let end = unsafe { CreateEventW(std::ptr::null(), 0, 0, wide(&format!("{name}-Ende")).as_ptr()) };
 
+    if core::update_on_start(&core::default_dir(), has("--tray")) {
+        return;
+    }
     let core = core::Core::start(core::default_dir());
     let (tx, rx) = unbounded::<UiCmd>();
     let ctx: Arc<Mutex<Option<eframe::egui::Context>>> = Default::default();
@@ -88,7 +91,7 @@ fn main() {
     hotkeys::spawn(core.clone());
     tray::spawn(core.clone(), send);
 
-    let hidden = has("--tray") || core.cfg.lock().unwrap().start_hidden;
+    let hidden = has("--tray") || (core.cfg.lock().unwrap().start_hidden && !has("--open"));
     let mut next = if has("--flyout") {
         Some(UiCmd::Flyout(i32::MAX / 2, i32::MAX / 2))
     } else {

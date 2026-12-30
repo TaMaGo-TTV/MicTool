@@ -38,17 +38,29 @@ pub enum FxKind {
     Invert,
     Limiter,
     Vst,
+    Thump,
+    Echo,
+    Deep,
+    GraphicEq,
+    Tilt,
+    DynEq,
 }
 
 impl FxKind {
-    pub const ALL: [FxKind; 17] = [
+    pub const ALL: [FxKind; 23] = [
         FxKind::Denoise,
+        FxKind::Deep,
+        FxKind::Echo,
+        FxKind::Thump,
         FxKind::Gate,
         FxKind::Expander,
         FxKind::LowCut,
         FxKind::Hum,
         FxKind::Eq3,
+        FxKind::GraphicEq,
         FxKind::ParamEq,
+        FxKind::DynEq,
+        FxKind::Tilt,
         FxKind::Tone,
         FxKind::DeEsser,
         FxKind::Compressor,
@@ -80,6 +92,12 @@ impl FxKind {
             FxKind::Invert => "Audiopolarität umkehren",
             FxKind::Limiter => "Limiter",
             FxKind::Vst => "VST-2.x-Plugin",
+            FxKind::Thump => "Tischstoß-Filter",
+            FxKind::Echo => "Echo-Unterdrückung",
+            FxKind::Deep => "KI-Rauschunterdrückung",
+            FxKind::GraphicEq => "10-Band-Equalizer",
+            FxKind::Tilt => "Klangwaage",
+            FxKind::DynEq => "Dynamischer EQ",
         }
     }
 
@@ -102,6 +120,12 @@ impl FxKind {
             FxKind::Invert => "Dreht die Phase. Hilft, wenn zwei Mikros sich auslöschen.",
             FxKind::Limiter => "Harte Obergrenze gegen Übersteuern. Gehört ans Ende.",
             FxKind::Vst => "Lädt ein 64-Bit-VST2-Plugin (.dll).",
+            FxKind::Thump => "Fängt dumpfe Schläge auf den Tisch und Plopplaute ab. Greift nur in dem Moment ein, deine Stimme behält ihre Tiefe.",
+            FxKind::Echo => "Entfernt, was aus deinen Lautsprechern zurück ins Mikro kommt. Mit Kopfhörern brauchst du das nicht.",
+            FxKind::Deep => "Großes neuronales Netz (DeepFilterNet 3). Gründlicher als die normale Rauschunterdrückung, braucht aber mehr CPU und verzögert um 40 ms.",
+            FxKind::GraphicEq => "Zehn feste Bänder zum Schieben, wie an der Stereoanlage.",
+            FxKind::Tilt => "Ein Regler von dunkel bis hell.",
+            FxKind::DynEq => "Senkt oder hebt einen Bereich nur dann, wenn er zu laut wird. Gut gegen Dröhnen und Näseln.",
         }
     }
 
@@ -211,7 +235,40 @@ impl FxKind {
             FxKind::Limiter => {
                 const { &[p("Obergrenze", "dB", -40.0, 0.0, -3.0), pl("Abfall", "ms", 5.0, 1000.0, 60.0)] }
             }
-            FxKind::ParamEq | FxKind::Invert | FxKind::Vst => &[],
+            FxKind::Thump => {
+                const { &[p("Empfindlichkeit", "%", 0.0, 100.0, 50.0), p("Max. Absenkung", "dB", -40.0, 0.0, -30.0), pl("Bereich bis", "Hz", 80.0, 300.0, 200.0)] }
+            }
+            FxKind::Deep => const { &[p("Max. Absenkung", "dB", 6.0, 100.0, 100.0)] },
+            FxKind::GraphicEq => {
+                const {
+                    &[
+                        p("31", "dB", -12.0, 12.0, 0.0),
+                        p("63", "dB", -12.0, 12.0, 0.0),
+                        p("125", "dB", -12.0, 12.0, 0.0),
+                        p("250", "dB", -12.0, 12.0, 0.0),
+                        p("500", "dB", -12.0, 12.0, 0.0),
+                        p("1k", "dB", -12.0, 12.0, 0.0),
+                        p("2k", "dB", -12.0, 12.0, 0.0),
+                        p("4k", "dB", -12.0, 12.0, 0.0),
+                        p("8k", "dB", -12.0, 12.0, 0.0),
+                        p("16k", "dB", -12.0, 12.0, 0.0),
+                    ]
+                }
+            }
+            FxKind::Tilt => const { &[p("Dunkel bis hell", "dB", -12.0, 12.0, 0.0), pl("Drehpunkt", "Hz", 300.0, 3000.0, 900.0)] },
+            FxKind::DynEq => {
+                const {
+                    &[
+                        pl("Frequenz", "Hz", 60.0, 12000.0, 250.0),
+                        pl("Schmalheit", "Q", 0.4, 8.0, 1.2),
+                        p("Schwelle", "dB", -70.0, 0.0, -34.0),
+                        p("Änderung", "dB", -18.0, 12.0, -8.0),
+                        pl("Anstieg", "ms", 1.0, 200.0, 10.0),
+                        pl("Abfall", "ms", 10.0, 1000.0, 150.0),
+                    ]
+                }
+            }
+            FxKind::ParamEq | FxKind::Invert | FxKind::Vst | FxKind::Echo => &[],
         }
     }
 }
@@ -224,16 +281,18 @@ pub enum BandKind {
     HighPass,
     LowPass,
     Notch,
+    BandPass,
 }
 
 impl BandKind {
-    pub const ALL: [BandKind; 6] = [
+    pub const ALL: [BandKind; 7] = [
         BandKind::Peak,
         BandKind::LowShelf,
         BandKind::HighShelf,
         BandKind::HighPass,
         BandKind::LowPass,
         BandKind::Notch,
+        BandKind::BandPass,
     ];
     pub fn name(self) -> &'static str {
         match self {
@@ -243,6 +302,7 @@ impl BandKind {
             BandKind::HighPass => "Hochpass",
             BandKind::LowPass => "Tiefpass",
             BandKind::Notch => "Kerbe",
+            BandKind::BandPass => "Bandpass",
         }
     }
     pub fn has_gain(self) -> bool {
@@ -285,14 +345,39 @@ const fn tone(name: &'static str, hint: &'static str, low: (f32, f32), a: (f32, 
 }
 
 /// Klangprofile. Die Nummer wird gespeichert, neue deshalb nur hinten anfügen.
-pub const TONES: [Tone; 6] = [
+pub const TONES: [Tone; 9] = [
     tone("Neutral", "Klingt wie nach der Auto-Einrichtung, ohne Färbung.", (180.0, 0.0), (350.0, 0.0, 0.9), (3500.0, 0.0, 0.8), (8000.0, 0.0)),
     tone("Bass", "Tief und kräftig.", (190.0, 6.0), (420.0, -1.5, 0.9), (3500.0, 0.0, 0.8), (8000.0, -1.5)),
     tone("Warm", "Weich und angenehm, weniger Schärfe.", (260.0, 3.0), (500.0, 1.0, 0.8), (3500.0, -2.0, 0.8), (8000.0, -2.5)),
     tone("Klar", "Hell und gut verständlich, setzt sich im Spiel durch.", (200.0, -3.5), (350.0, -2.5, 0.9), (3500.0, 4.0, 0.8), (8500.0, 2.5)),
     tone("V-Shape", "Viel Bass und Höhen, zurückgenommene Mitten.", (180.0, 5.0), (900.0, -5.0, 0.6), (3500.0, 1.0, 0.8), (6500.0, 5.0)),
     tone("Radio", "Dicht und präsent wie im Studio.", (150.0, 4.0), (400.0, -3.5, 0.9), (4000.0, 3.0, 0.8), (10000.0, 2.5)),
+    tone("Podcast", "Nah und ruhig, volle Stimme mit sanften Höhen.", (170.0, 3.0), (380.0, -2.0, 0.9), (2800.0, 2.0, 0.7), (9000.0, 0.5)),
+    tone("Luftig", "Offen und leicht, viel Glanz ganz oben.", (180.0, -2.0), (450.0, -1.5, 0.8), (5000.0, 1.5, 0.7), (9500.0, 5.0)),
+    tone("Kräftig", "Mehr Körper und Biss, gut für dünne Stimmen.", (220.0, 2.0), (280.0, 2.5, 0.8), (2500.0, 3.0, 0.9), (8000.0, 0.0)),
 ];
+
+/// Startpunkte für den parametrischen EQ
+pub const EQ_TEMPLATES: [(&str, [Band; 5]); 6] = {
+    use BandKind::*;
+    const fn t(low: (f32, f32), a: (f32, f32, f32), b: (f32, f32, f32), c: (f32, f32, f32), high: (f32, f32)) -> [Band; 5] {
+        [
+            Band::new(LowShelf, low.0, low.1, 0.7),
+            Band::new(Peak, a.0, a.1, a.2),
+            Band::new(Peak, b.0, b.1, b.2),
+            Band::new(Peak, c.0, c.1, c.2),
+            Band::new(HighShelf, high.0, high.1, 0.7),
+        ]
+    }
+    [
+        ("Gerade", t((110.0, 0.0), (300.0, 0.0, 1.0), (1000.0, 0.0, 1.0), (3500.0, 0.0, 1.0), (9000.0, 0.0))),
+        ("Weniger Mulm", t((110.0, 0.0), (280.0, -5.0, 1.1), (500.0, -2.0, 1.2), (3500.0, 1.5, 0.9), (9000.0, 0.0))),
+        ("Weniger Näseln", t((110.0, 0.0), (350.0, 0.0, 1.0), (1000.0, -5.0, 1.6), (3500.0, 1.0, 1.0), (9000.0, 0.0))),
+        ("Mehr Verständlichkeit", t((130.0, -2.0), (300.0, -2.5, 1.0), (1800.0, 2.0, 1.0), (3800.0, 3.5, 0.9), (9000.0, 1.0))),
+        ("Mehr Luft", t((110.0, 0.0), (300.0, -1.0, 1.0), (1000.0, 0.0, 1.0), (5500.0, 1.5, 0.8), (10000.0, 5.0))),
+        ("Headset ausgleichen", t((160.0, 4.0), (900.0, -3.0, 1.0), (2800.0, -1.5, 1.4), (4500.0, 0.0, 1.0), (7000.0, 4.0))),
+    ]
+};
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
 pub struct VstCfg {
@@ -545,6 +630,30 @@ pub struct ChainPreset {
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+pub enum RuleAct {
+    Tone(usize),
+    Preset(String),
+}
+
+/// Solange dieses Programm läuft, gilt ein anderer Klang
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+pub struct AppRule {
+    pub on: bool,
+    /// Dateiname in Kleinbuchstaben, zum Beispiel "obs64.exe"
+    pub exe: String,
+    pub act: RuleAct,
+}
+
+/// Die gerade wirkende Regel und die Ketten von vorher. Wird gespeichert, damit auch nach einem
+/// Absturz wieder alles beim Alten ist.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+pub struct ActiveRule {
+    pub exe: String,
+    pub act: RuleAct,
+    pub saved: Vec<(u32, Vec<FxSlot>)>,
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 #[serde(default)]
 pub struct Config {
     pub mics: Vec<MicCfg>,
@@ -561,6 +670,10 @@ pub struct Config {
     pub stop_sounds_key: Hotkey,
     pub mute_beep: bool,
     pub chain_presets: Vec<ChainPreset>,
+    pub rules: Vec<AppRule>,
+    pub rule: Option<ActiveRule>,
+    /// Neue Versionen im Hintergrund laden und beim nächsten Start einspielen
+    pub auto_update: bool,
     pub start_hidden: bool,
     /// Zusätzlicher Puffer in ms; höher = stabiler, niedriger = weniger Verzögerung
     pub safety_ms: f32,
@@ -583,6 +696,9 @@ impl Default for Config {
             stop_sounds_key: Hotkey::default(),
             mute_beep: true,
             chain_presets: vec![],
+            rules: vec![],
+            rule: None,
+            auto_update: true,
             start_hidden: false,
             safety_ms: 10.0,
             next_id: 1,
@@ -649,6 +765,87 @@ impl Config {
         &mut c[at]
     }
 
+    /// Lädt ein eigenes oder mitgeliefertes Preset
+    pub fn load_chain(&mut self, mic: usize, name: &str) {
+        let own = self.chain_presets.iter().find(|p| p.name == name).map(|p| p.chain.clone());
+        if let Some(c) = own.or_else(|| builtin_chains().into_iter().find(|(n, _)| *n == name).map(|(_, c)| c)) {
+            self.assign_chain(mic, c);
+        }
+    }
+
+    /// Der Nutzer hat selbst eine neue Kette gewählt: Die soll bleiben, auch wenn das Programm der Regel endet.
+    pub fn own_choice(&mut self, mic: usize) {
+        let id = self.mics[mic].id;
+        if let Some(r) = self.rule.as_mut().filter(|r| matches!(r.act, RuleAct::Preset(_))) {
+            r.saved.retain(|(m, _)| *m != id);
+        }
+    }
+
+    /// Stellt zurück, was die aktive Regel geändert hat
+    pub fn end_rule(&mut self) {
+        let Some(r) = self.rule.take() else { return };
+        for (id, old) in r.saved {
+            let Some(i) = self.mics.iter().position(|m| m.id == id) else { continue };
+            if matches!(r.act, RuleAct::Preset(_)) {
+                self.mics[i].chain = old;
+            } else if let Some(now) = self.mics[i].chain.iter_mut().find(|s| s.kind == FxKind::Tone) {
+                // Nur das Profil zurück: alles andere, was inzwischen verstellt wurde, bleibt
+                match old.into_iter().find(|s| s.kind == FxKind::Tone) {
+                    Some(t) => (now.p, now.enabled) = (t.p, t.enabled),
+                    None => now.p[0] = 0.0,
+                }
+            }
+        }
+    }
+
+    /// Passt den Klang an die laufenden Programme an. Bei mehreren Treffern zählt die oberste Regel.
+    /// Liefert true, wenn sich etwas geändert hat.
+    pub fn follow_apps(&mut self, running: &std::collections::HashSet<String>) -> bool {
+        let want = self.rules.iter().find(|r| r.on && running.contains(&r.exe)).cloned();
+        if self.rule.as_ref().map(|r| (&r.exe, &r.act)) == want.as_ref().map(|r| (&r.exe, &r.act)) {
+            return false;
+        }
+        self.end_rule();
+        if let Some(w) = want {
+            let mut saved = vec![];
+            for i in (0..self.mics.len()).filter(|i| self.mics[*i].enabled).collect::<Vec<_>>() {
+                saved.push((self.mics[i].id, self.mics[i].chain.clone()));
+                match &w.act {
+                    RuleAct::Tone(k) => {
+                        let t = self.tone_mut(i);
+                        (t.p[0], t.enabled) = (*k as f32, true);
+                    }
+                    RuleAct::Preset(n) => self.load_chain(i, n),
+                }
+            }
+            self.rule = Some(ActiveRule { exe: w.exe, act: w.act, saved });
+        }
+        true
+    }
+
+    /// Fassung zum Sichern: ohne das, was nur für diesen PC und diesen Moment gilt
+    pub fn for_backup(&self) -> Config {
+        let mut c = self.clone();
+        c.end_rule();
+        c.cable = CableCfg { auto: c.cable.auto, default_mic: c.cable.default_mic, ..Default::default() };
+        c.mute_all = false;
+        c
+    }
+
+    /// Übernimmt eine Sicherung. Der Zustand von VB-CABLE auf diesem PC bleibt.
+    pub fn restore(&mut self, mut new: Config) {
+        new.sanitize();
+        new.rule = None;
+        new.cable = CableCfg { auto: new.cable.auto, default_mic: new.cable.default_mic, ..self.cable.clone() };
+        // Ein Plugin ist ein Programm: aus einer Sicherung nur von einem lokalen Laufwerk laden, nie aus dem Netz
+        let local = |p: &str| p.as_bytes().first().is_some_and(|c| c.is_ascii_alphabetic()) && p[1..].starts_with(":\\");
+        let chains = new.mics.iter_mut().map(|m| &mut m.chain).chain(new.chain_presets.iter_mut().map(|p| &mut p.chain));
+        for v in chains.flatten().filter_map(|s| s.vst.as_mut()).filter(|v| !local(&v.path)) {
+            *v = VstCfg::default();
+        }
+        *self = new;
+    }
+
     pub fn sanitize(&mut self) {
         let mut max = 0;
         for m in &mut self.mics {
@@ -665,6 +862,13 @@ impl Config {
         }
         for c in &mut self.chain_presets {
             c.chain.iter_mut().for_each(FxSlot::sanitize);
+        }
+        for r in &mut self.rules {
+            r.exe = r.exe.trim().to_lowercase();
+        }
+        for s in self.rule.iter_mut().flat_map(|r| &mut r.saved).flat_map(|(_, c)| c) {
+            s.sanitize();
+            max = max.max(s.id);
         }
         self.sounds_out_db = finite(self.sounds_out_db, -6.0).clamp(-40.0, 12.0);
         self.sounds_mon_db = finite(self.sounds_mon_db, -12.0).clamp(-40.0, 12.0);
@@ -714,6 +918,55 @@ mod tests {
         ids.sort();
         ids.dedup();
         assert_eq!(ids.len(), 6);
+    }
+
+    #[test]
+    fn rules_switch_and_restore() {
+        let on = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<std::collections::HashSet<_>>();
+        let mut c = Config::default();
+        c.mics.push(MicCfg { id: 50, enabled: true, ..Default::default() });
+        c.next_id = 51;
+        c.load_chain(0, "Sprache klar");
+        c.tone_mut(0).p[0] = 2.0;
+        let start = c.mics[0].chain.clone();
+        c.rules = vec![
+            AppRule { on: true, exe: "spiel.exe".into(), act: RuleAct::Tone(3) },
+            AppRule { on: true, exe: "obs64.exe".into(), act: RuleAct::Preset("Radio / Podcast".into()) },
+        ];
+        assert!(!c.follow_apps(&on(&["explorer.exe"])));
+        assert!(c.follow_apps(&on(&["spiel.exe", "obs64.exe"])), "die oberste Regel gewinnt");
+        assert_eq!(c.tone_mut(0).p[0], 3.0);
+        c.mics[0].chain[0].p[0] = 123.0;
+        assert!(c.follow_apps(&on(&["obs64.exe"])));
+        assert_eq!(c.mics[0].chain.len(), 7);
+        assert_eq!(c.for_backup().mics[0].chain[0].p[0], 123.0, "gesichert wird der eigene Klang");
+        assert!(c.follow_apps(&on(&[])));
+        let mut want = start;
+        want[0].p[0] = 123.0;
+        assert_eq!(c.mics[0].chain, want, "Klangprofil zurück, eigene Änderung bleibt");
+        // Selbst gewählte Kette bleibt nach dem Ende bestehen
+        c.follow_apps(&on(&["obs64.exe"]));
+        c.load_chain(0, "Leer");
+        c.own_choice(0);
+        c.follow_apps(&on(&[]));
+        assert!(c.mics[0].chain.is_empty() && c.rule.is_none());
+    }
+
+    #[test]
+    fn backup_keeps_this_pcs_cable_and_refuses_network_plugins() {
+        let mut here = Config::default();
+        here.cable.undo.default_set = true;
+        let mut b = Config { mute_all: true, ..Default::default() };
+        b.mics.push(MicCfg::default());
+        for p in ["C:\\VST\\gut.dll", "\\\\fremd\\x.dll", "http://x/y.dll", "ä:\\x.dll", ""] {
+            let mut s = FxSlot::new(FxKind::Vst);
+            s.vst = Some(VstCfg { path: p.into(), ..Default::default() });
+            b.mics[0].chain.push(s);
+        }
+        here.restore(b.for_backup());
+        assert!(here.cable.undo.default_set && !here.mute_all);
+        let p: Vec<_> = here.mics[0].chain.iter().map(|s| s.vst.as_ref().unwrap().path.as_str()).collect();
+        assert_eq!(p, ["C:\\VST\\gut.dll", "", "", "", ""]);
     }
 
     #[test]

@@ -50,16 +50,24 @@ Name: "{autodesktop}\MicTool"; Filename: "{app}\MicTool.exe"; Tasks: desktopicon
 
 [Registry]
 ; Derselbe Eintrag, den auch der Schalter in MicTool setzt
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "MicTool"; ValueData: """{app}\MicTool.exe"" --tray"; Tasks: autostart
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "MicTool"; ValueData: """{app}\MicTool.exe"" --tray"; Tasks: autostart; Check: not IsUpdate
 
 [Run]
 Filename: "{app}\MicTool.exe"; Description: "{cm:LaunchProgram,MicTool}"; Flags: nowait postinstall skipifsilent
+; Hat MicTool sich selbst aktualisiert, startet es danach so wieder, wie es vorher lief
+Filename: "{app}\MicTool.exe"; Parameters: "{param:UPDATE|}"; Check: IsUpdate; Flags: nowait
 
 [UninstallRun]
 ; Beendet MicTool und stellt Kabelnamen, Standard-Mikrofon und Autostart zurück
 Filename: "{app}\MicTool.exe"; Parameters: "--reset"; Flags: runhidden waituntilterminated; RunOnceId: "Reset"
 
 [Code]
+// Von MicTool selbst gestartet (/UPDATE=--tray oder --open). Dann bleibt der Autostart, wie er ist.
+function IsUpdate: Boolean;
+begin
+  Result := ExpandConstant('{param:UPDATE|}') <> '';
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   Code: Integer;

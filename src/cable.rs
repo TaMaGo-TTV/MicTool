@@ -230,7 +230,7 @@ pub fn revert(undo: &CableUndo) -> Result<(), String> {
 
 // ---------------------------------------------------------------- Installieren
 
-fn tool(name: &str) -> Command {
+pub fn tool(name: &str) -> Command {
     let root = std::env::var_os("SystemRoot").map_or_else(|| PathBuf::from("C:\\Windows"), PathBuf::from);
     let mut c = Command::new(root.join("System32").join(name));
     c.creation_flags(0x0800_0000); // ohne Konsolenfenster
