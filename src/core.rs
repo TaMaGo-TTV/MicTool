@@ -1,0 +1,581 @@
+//! Verbindet Konfiguration, Engine, Hotkeys, Tray und Oberfläche.
+//! Alle schreiben in `cfg` und rufen `touch()`, der Kern-Thread setzt die Änderung um und speichert.
+
+use crate::cable::{self, Job};
+use crate::devices::{self, DevList};
+use crate::engine::{Engine, SinkInfo, StripShared};
+use crate::model::{Config, FxKind, MicCfg, SoundCfg, VstCfg};
+use crate::sound::Clip;
+use crate::vst::VstHost;
+use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, unbounded};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+pub enum Cmd {
+    Sync,
+    Rescan,
+    Play(u32),
+    StopSound(Option<u32>),
+    Beep(bool),
+    AddSounds(Vec<PathBuf>),
+    VstPicked { slot: u32, path: PathBuf },
+    VstState(u32, VstCfg),
+    Quit(Sender<()>),
+}
+
+/// Momentaufnahme für die Oberfläche
+#[derive(Default, Clone)]
+pub struct View {
+    pub devs: DevList,
+    pub main: Option<SinkInfo>,
+    pub monitor: Option<SinkInfo>,
+    pub message: Option<(String, Instant)>,
+    pub sound_errors: HashMap<u32, String>,
+}
+
+pub struct Core {
+    pub cfg: Mutex<Config>,
+    pub view: Mutex<View>,
+    pub strips: Mutex<HashMap<u32, Arc<StripShared>>>,
+    pub tx: Sender<Cmd>,
+    pub vst: Arc<VstHost>,
+    pub version: AtomicU64,
+    /// Oberfläche nimmt gerade eine Tastenkombination auf
+    pub capturing_key: AtomicBool,
+    pub ui_open: AtomicBool,
+    pub dir: PathBuf,
+    /// Stand der VB-CABLE-Installation
+    pub job: Mutex<Job>,
+    on_change: Mutex<Option<Box<dyn Fn() + Send>>>,
+}
+
+pub fn default_dir() -> PathBuf {
+    if let Some(d) = std::env::var_os("MICTOOL_DIR") {
+        return d.into();
+    }
+    // Portabel: liegt neben der EXE ein Ordner "mictool-daten", wird er benutzt
+    if let Some(p) = std::env::current_exe().ok().and_then(|e| Some(e.parent()?.join("mictool-daten"))) {
+        if p.is_dir() {
+            return p;
+        }
+    }
+    std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_default().join("MicTool")
+}
+
+fn load_config(dir: &Path) -> (Config, Option<String>) {
+    let path = dir.join("config.json");
+    let Ok(text) = std::fs::read_to_string(&path) else { return (Config::default(), None) };
+    match serde_json::from_str::<Config>(&text) {
+        Ok(mut c) => {
+            c.sanitize();
+            (c, None)
+        }
+        Err(e) => {
+            let _ = std::fs::copy(&path, dir.join("config.defekt.json"));
+            (Config::default(), Some(format!("Einstellungen waren defekt ({e}). Kopie liegt in config.defekt.json.")))
+        }
+    }
+}
+
+fn save_config(dir: &Path, cfg: &Config) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    let tmp = dir.join("config.json.neu");
+    std::fs::write(&tmp, serde_json::to_vec_pretty(cfg)?)?;
+    // Umbenennen ist unteilbar: ein Absturz hinterlässt nie eine halbe Datei
+    std::fs::rename(tmp, dir.join("config.json"))
+}
+
+/// "Tischmikrofon (RØDE NT-USB Mini)" -> "RØDE NT-USB Mini"
+pub fn short_name(full: &str) -> &str {
+    match (full.find('('), full.rfind(')')) {
+        (Some(a), Some(b)) if b > a + 1 => full[a + 1..b].trim(),
+        _ => full,
+    }
+}
+
+impl Core {
+    pub fn start(dir: PathBuf) -> Arc<Core> {
+        let _ = std::fs::create_dir_all(&dir);
+        let (mut cfg, mut message) = load_config(&dir);
+        let (tx, rx) = unbounded();
+        let t2 = tx.clone();
+        let vst = Arc::new(VstHost::new(
+            dir.clone(),
+            Box::new(move |slot, state| {
+                let _ = t2.send(Cmd::VstState(slot, state));
+            }),
+        ));
+        if let Some(bad) = vst.crashed_plugin() {
+            for s in cfg.mics.iter_mut().flat_map(|m| &mut m.chain) {
+                if let Some(v) = s.vst.as_mut().filter(|v| v.path == bad) {
+                    v.path.clear();
+                }
+            }
+            message = Some(format!("Das Plugin {bad} ist beim Laden abgestürzt und wurde entfernt."));
+        }
+        let core = Arc::new(Core {
+            cfg: Mutex::new(cfg),
+            view: Mutex::new(View { message: message.map(|m| (m, Instant::now())), ..Default::default() }),
+            strips: Default::default(),
+            tx,
+            vst,
+            version: AtomicU64::new(1),
+            capturing_key: AtomicBool::new(false),
+            ui_open: AtomicBool::new(false),
+            dir,
+            job: Default::default(),
+            on_change: Mutex::new(None),
+        });
+        let c = core.clone();
+        std::thread::Builder::new().name("kern".into()).spawn(move || Worker::new(c).run(rx)).unwrap();
+        core
+    }
+
+    pub fn on_change(&self, f: impl Fn() + Send + 'static) {
+        *self.on_change.lock().unwrap() = Some(Box::new(f));
+    }
+
+    pub fn send(&self, c: Cmd) {
+        let _ = self.tx.send(c);
+    }
+
+    /// Nach jeder Änderung an `cfg` aufrufen
+    pub fn touch(&self) {
+        self.version.fetch_add(1, Relaxed);
+        self.send(Cmd::Sync);
+    }
+
+    pub fn edit(&self, f: impl FnOnce(&mut Config)) {
+        f(&mut self.cfg.lock().unwrap());
+        self.touch();
+    }
+
+    pub fn strip(&self, id: u32) -> Option<Arc<StripShared>> {
+        self.strips.lock().unwrap().get(&id).cloned()
+    }
+
+    pub fn say(&self, msg: impl Into<String>) {
+        self.view.lock().unwrap().message = Some((msg.into(), Instant::now()));
+    }
+
+    /// Lädt und installiert VB-CABLE im Hintergrund. Eingerichtet wird es, sobald seine Geräte erscheinen.
+    pub fn install_cable(self: &Arc<Self>) {
+        {
+            let mut j = self.job.lock().unwrap();
+            if matches!(*j, Job::Loading | Job::Installing) {
+                return;
+            }
+            *j = Job::Loading;
+        }
+        let core = self.clone();
+        std::thread::spawn(move || {
+            let set = |j| *core.job.lock().unwrap() = j;
+            if let Err(e) = cable::install(set) {
+                return set(Job::Failed(e));
+            }
+            for _ in 0..20 {
+                core.send(Cmd::Rescan);
+                std::thread::sleep(Duration::from_millis(750));
+                if core.view.lock().unwrap().devs.outputs.iter().any(|d| d.cable) {
+                    return set(Job::Idle);
+                }
+            }
+            set(Job::Restart);
+        });
+    }
+
+    pub fn toggle_mute_all(&self) {
+        let mut now = false;
+        self.edit(|c| {
+            c.mute_all = !c.mute_all;
+            now = c.mute_all;
+        });
+        self.send(Cmd::Beep(!now));
+    }
+
+    pub fn toggle_mute(&self, mic: u32) {
+        let mut now = None;
+        self.edit(|c| {
+            if let Some(m) = c.mics.iter_mut().find(|m| m.id == mic) {
+                m.muted = !m.muted;
+                now = Some(m.muted);
+            }
+        });
+        if let Some(n) = now {
+            self.send(Cmd::Beep(!n));
+        }
+    }
+
+    pub fn quit(&self) {
+        let (tx, rx) = unbounded();
+        self.send(Cmd::Quit(tx));
+        let _ = rx.recv_timeout(Duration::from_secs(4));
+    }
+}
+
+struct Worker {
+    core: Arc<Core>,
+    engine: Engine,
+    devs: DevList,
+    clips: HashMap<u32, (String, Arc<Clip>)>,
+    beeps: [Arc<Clip>; 2],
+    dirty: Option<Instant>,
+    /// Wofür das Kabel zuletzt eingerichtet wurde; None = Geräte haben sich geändert
+    cable_key: Option<(Vec<(String, String)>, bool, bool)>,
+}
+
+impl Worker {
+    fn new(core: Arc<Core>) -> Self {
+        let engine = Engine::new(core.vst.clone());
+        let beeps = [Arc::new(Clip::beep(false)), Arc::new(Clip::beep(true))];
+        Worker { core, engine, devs: DevList::default(), clips: HashMap::new(), beeps, dirty: None, cable_key: None }
+    }
+
+    fn run(mut self, rx: Receiver<Cmd>) {
+        com_init();
+        // Geräteänderungen meldet Windows von selbst, kein Abfragen nötig
+        let en = wasapi::DeviceEnumerator::new().ok();
+        let _reg = en.as_ref().and_then(|en| {
+            let mut cb = wasapi::DeviceEventCallbacks::new();
+            let send = |tx: &Sender<Cmd>| {
+                let tx = tx.clone();
+                move || {
+                    let _ = tx.send(Cmd::Rescan);
+                }
+            };
+            let (a, b, c, d) = (send(&self.core.tx), send(&self.core.tx), send(&self.core.tx), send(&self.core.tx));
+            cb.set_device_added_callback(move |_| a());
+            cb.set_device_removed_callback(move |_| b());
+            cb.set_device_state_callback(move |_, _| c());
+            cb.set_default_device_callback(move |_, _, _| d());
+            en.register_notification_callback(cb).ok()
+        });
+        self.rescan();
+        self.apply();
+        self.cables();
+
+        loop {
+            let idle = if self.core.ui_open.load(Relaxed) {
+                Duration::from_millis(33)
+            } else if self.dirty.is_some() {
+                Duration::from_millis(200)
+            } else {
+                Duration::from_secs(1)
+            };
+            let (mut sync, mut rescan) = (false, false);
+            match rx.recv_timeout(idle) {
+                Ok(first) => {
+                    let mut next = Some(first);
+                    while let Some(cmd) = next {
+                        match cmd {
+                            Cmd::Sync => {
+                                sync = true;
+                                self.dirty.get_or_insert_with(Instant::now);
+                            }
+                            Cmd::Rescan => rescan = true,
+                            Cmd::Quit(done) => {
+                                self.save();
+                                self.engine = Engine::new(self.core.vst.clone());
+                                let _ = done.send(());
+                                return;
+                            }
+                            other => self.handle(other),
+                        }
+                        next = rx.try_recv().ok();
+                    }
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(_) => return,
+            }
+            if rescan {
+                // Windows meldet beim Einstecken mehrere Ereignisse kurz hintereinander
+                std::thread::sleep(Duration::from_millis(150));
+                self.rescan();
+            }
+            if sync || rescan || self.engine.hold_expired() {
+                self.apply();
+                self.cables();
+            }
+            if sync {
+                if let Some(f) = &*self.core.on_change.lock().unwrap() {
+                    f();
+                }
+            }
+            if self.dirty.is_some_and(|t| t.elapsed() > Duration::from_millis(700)) {
+                self.save();
+            }
+            self.engine.collect_garbage();
+            if self.core.ui_open.load(Relaxed) {
+                let (main, monitor) = (self.engine.main_info(), self.engine.monitor_info());
+                let mut v = self.core.view.lock().unwrap();
+                v.main = main;
+                v.monitor = monitor;
+            }
+        }
+    }
+
+    fn save(&mut self) {
+        self.dirty = None;
+        let cfg = self.core.cfg.lock().unwrap().clone();
+        if let Err(e) = save_config(&self.core.dir, &cfg) {
+            self.core.say(format!("Einstellungen konnten nicht gespeichert werden: {e}"));
+        }
+    }
+
+    fn rescan(&mut self) {
+        self.devs = devices::scan();
+        self.cable_key = None;
+        self.core.view.lock().unwrap().devs = self.devs.clone();
+        // Jedes angeschlossene Mikro bekommt automatisch einen eigenen Kanal
+        let mut cfg = self.core.cfg.lock().unwrap();
+        let first = cfg.mics.is_empty();
+        let mut added = false;
+        // VB-CABLE kann sich als Standard-Mikrofon eingetragen haben, dann zählt das erste echte
+        let main = self.devs.inputs.iter().filter(|d| !d.cable).min_by_key(|d| !d.default).map(|d| d.id.clone());
+        for d in self.devs.inputs.iter().filter(|d| !d.cable) {
+            if cfg.mics.iter().any(|m| m.device.id == d.id || m.device.name == d.name) {
+                continue;
+            }
+            let id = cfg.new_id();
+            cfg.mics.push(MicCfg { id, device: d.to_ref(), enabled: first && main.as_ref() == Some(&d.id), ..Default::default() });
+            let i = cfg.mics.len() - 1;
+            let (_, chain) = crate::model::builtin_chains().swap_remove(0);
+            cfg.assign_chain(i, chain);
+            added = true;
+        }
+        drop(cfg);
+        if added {
+            self.core.touch();
+        }
+    }
+
+    fn apply(&mut self) {
+        let cfg = self.core.cfg.lock().unwrap().clone();
+        self.engine.apply(&cfg, &self.devs);
+        *self.core.strips.lock().unwrap() = self.engine.shared.clone();
+        self.clips.retain(|id, (path, _)| cfg.sounds.iter().any(|s| s.id == *id && s.path == *path));
+    }
+
+    /// Hält Namen und Standardgeräte passend zu den eingeschalteten Mikros
+    fn cables(&mut self) {
+        // Testläufe mit eigenem Datenordner sollen die Geräte des PCs nicht verändern
+        if std::env::var_os("MICTOOL_DIR").is_some() && std::env::var_os("MICTOOL_CABLE").is_none() {
+            return;
+        }
+        let cfg = self.core.cfg.lock().unwrap().clone();
+        let main = self.devs.main_out(&cfg.main_out);
+        let used: Vec<(String, String)> = cfg
+            .mics
+            .iter()
+            .filter(|m| m.enabled)
+            .filter_map(|m| {
+                let out = match &m.output {
+                    Some(r) => devices::find(&self.devs.outputs, r),
+                    None => main,
+                }?;
+                Some((out.id.clone(), short_name(&m.device.name).to_string()))
+            })
+            .collect();
+        let key = (used, cfg.cable.auto, cfg.cable.default_mic);
+        if self.cable_key.as_ref() == Some(&key) {
+            return;
+        }
+        let mut c = cfg.cable.clone();
+        let res = configure(&self.devs, &key.0, &mut c);
+        self.cable_key = Some(key);
+        // Umbenennen meldet Windows nicht über unsere Ereignisse, also selbst nachsehen
+        self.devs = devices::scan();
+        self.core.view.lock().unwrap().devs = self.devs.clone();
+        if c != cfg.cable {
+            // Schalter gehören der Oberfläche, hier nur den Rest zurückschreiben
+            let mut cfg = self.core.cfg.lock().unwrap();
+            cfg.cable = crate::model::CableCfg { auto: cfg.cable.auto, default_mic: cfg.cable.default_mic, ..c };
+            drop(cfg);
+            self.dirty.get_or_insert_with(Instant::now);
+        }
+        if let Err(e) = res {
+            self.core.say(format!("VB-CABLE: {e}"));
+        }
+    }
+
+    fn play(&mut self, id: u32, clip: Arc<Clip>, gain: f32, looped: bool, only_monitor: bool) {
+        if self.engine.play(id, &clip, gain, looped, only_monitor) {
+            self.apply();
+            self.engine.play(id, &clip, gain, looped, only_monitor);
+        }
+    }
+
+    fn handle(&mut self, cmd: Cmd) {
+        match cmd {
+            Cmd::Play(id) => {
+                let Some(s) = self.core.cfg.lock().unwrap().sounds.iter().find(|s| s.id == id).cloned() else { return };
+                let clip = match self.clips.get(&id) {
+                    Some((p, c)) if *p == s.path => Ok(c.clone()),
+                    _ => Clip::load(Path::new(&s.path)).map(Arc::new),
+                };
+                let mut view = self.core.view.lock().unwrap();
+                match clip {
+                    Ok(c) => {
+                        view.sound_errors.remove(&id);
+                        drop(view);
+                        self.clips.insert(id, (s.path, c.clone()));
+                        self.play(id, c, crate::dsp::db_to_lin(s.gain_db), s.looped, false);
+                    }
+                    Err(e) => {
+                        view.message = Some((format!("{}: {e}", s.name), Instant::now()));
+                        view.sound_errors.insert(id, e);
+                    }
+                }
+            }
+            Cmd::StopSound(id) => self.engine.stop_sound(id),
+            Cmd::Beep(on) => {
+                if self.core.cfg.lock().unwrap().mute_beep {
+                    self.play(u32::MAX, self.beeps[on as usize].clone(), 1.0, false, true);
+                }
+            }
+            Cmd::AddSounds(paths) => {
+                let mut cfg = self.core.cfg.lock().unwrap();
+                for p in paths {
+                    let id = cfg.new_id();
+                    let name = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+                    cfg.sounds.push(SoundCfg { id, name, path: p.to_string_lossy().into(), ..Default::default() });
+                }
+                drop(cfg);
+                self.core.touch();
+            }
+            Cmd::VstPicked { slot, path } => self.set_vst(slot, VstCfg { path: path.to_string_lossy().into(), ..Default::default() }),
+            Cmd::VstState(slot, state) => self.set_vst(slot, state),
+            Cmd::Sync | Cmd::Rescan | Cmd::Quit(_) => {}
+        }
+    }
+
+    fn set_vst(&self, slot: u32, v: VstCfg) {
+        let mut cfg = self.core.cfg.lock().unwrap();
+        let s = cfg.mics.iter_mut().flat_map(|m| &mut m.chain).find(|s| s.id == slot && s.kind == FxKind::Vst);
+        if let Some(s) = s.filter(|s| s.vst.as_ref() != Some(&v)) {
+            s.vst = Some(v);
+            drop(cfg);
+            self.core.touch();
+        }
+    }
+}
+
+/// Vor dem Deinstallieren: Kabelnamen, Standard-Mikrofon und Autostart zurücksetzen
+pub fn reset_windows(dir: &Path) {
+    set_autostart(false);
+    let (mut cfg, _) = load_config(dir);
+    if cfg.cable.undo == Default::default() {
+        return;
+    }
+    com_init();
+    cfg.cable.auto = false;
+    let _ = configure(&devices::scan(), &[], &mut cfg.cable);
+    cfg.cable.auto = true;
+    let _ = save_config(dir, &cfg);
+}
+
+fn configure(devs: &DevList, used: &[(String, String)], c: &mut crate::model::CableCfg) -> Result<(), String> {
+    let real = |l: &[devices::DevInfo], id: &str| l.iter().any(|d| d.id == id && !d.cable);
+    let (now_in, now_out) = (cable::defaults(false), cable::defaults(true));
+    for i in 0..3 {
+        if real(&devs.inputs, &now_in[i]) {
+            c.last_in[i] = now_in[i].clone();
+        }
+        if real(&devs.outputs, &now_out[i]) {
+            c.last_out[i] = now_out[i].clone();
+        }
+    }
+    if !c.auto {
+        let undo = std::mem::take(&mut c.undo);
+        if undo == Default::default() {
+            return Ok(());
+        }
+        let r = cable::revert(&undo);
+        return if undo.default_set { cable::set_defaults(false, &c.last_in).and(r) } else { r };
+    }
+    let plans = cable::plan(&cable::scan(), used);
+    let mut res = Ok(());
+    for p in &plans {
+        res = cable::apply(p, &mut c.undo).and(res);
+        if !c.undo.done.contains(&p.iface) {
+            c.undo.done.push(p.iface.clone());
+            // Die Installation macht das Kabel gern zur Standard-Wiedergabe: dann wäre am Kopfhörer nichts zu hören
+            let fallback = devs.monitor_out(&None).map(|d| d.id.clone()).unwrap_or_default();
+            let want = std::array::from_fn(|i| match () {
+                _ if now_out[i].is_empty() || real(&devs.outputs, &now_out[i]) => String::new(),
+                _ if real(&devs.outputs, &c.last_out[i]) => c.last_out[i].clone(),
+                _ => fallback.clone(),
+            });
+            res = cable::set_defaults(true, &want).and(res);
+        }
+    }
+    // Standard-Mikrofon: nur beim Umschalten anfassen, spätere eigene Wahl in Windows bleibt
+    match plans.first() {
+        Some(p) if c.default_mic && !c.undo.default_set => {
+            c.undo.default_set = true;
+            res = cable::set_defaults(false, &std::array::from_fn(|_| p.mic.clone())).and(res);
+        }
+        _ if !c.default_mic && c.undo.default_set => {
+            c.undo.default_set = false;
+            res = cable::set_defaults(false, &c.last_in).and(res);
+        }
+        _ => {}
+    }
+    res
+}
+
+pub fn com_init() {
+    use windows_sys::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
+    unsafe { CoInitializeEx(std::ptr::null(), COINIT_MULTITHREADED as u32) };
+}
+
+// ---------------------------------------------------------------- Autostart
+
+const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run\0";
+
+pub fn autostart() -> bool {
+    use windows_sys::Win32::System::Registry::*;
+    let (k, v): (Vec<u16>, Vec<u16>) = (RUN_KEY.encode_utf16().collect(), "MicTool\0".encode_utf16().collect());
+    unsafe {
+        RegGetValueW(HKEY_CURRENT_USER, k.as_ptr(), v.as_ptr(), RRF_RT_REG_SZ, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut()) == 0
+    }
+}
+
+pub fn set_autostart(on: bool) {
+    use windows_sys::Win32::System::Registry::*;
+    let (k, v): (Vec<u16>, Vec<u16>) = (RUN_KEY.encode_utf16().collect(), "MicTool\0".encode_utf16().collect());
+    unsafe {
+        if on {
+            let Ok(exe) = std::env::current_exe() else { return };
+            let val: Vec<u16> = format!("\"{}\" --tray\0", exe.display()).encode_utf16().collect();
+            RegSetKeyValueW(HKEY_CURRENT_USER, k.as_ptr(), v.as_ptr(), REG_SZ, val.as_ptr() as _, (val.len() * 2) as u32);
+        } else {
+            RegDeleteKeyValueW(HKEY_CURRENT_USER, k.as_ptr(), v.as_ptr());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_and_config_files() {
+        assert_eq!(short_name("Tischmikrofon (RØDE NT-USB Mini)"), "RØDE NT-USB Mini");
+        assert_eq!(short_name("Mikro"), "Mikro");
+
+        let dir = std::env::temp_dir().join(format!("mictool-cfg-{}", std::process::id()));
+        let mut c = Config::default();
+        c.sounds.push(SoundCfg { id: 4, name: "Tröt".into(), ..Default::default() });
+        save_config(&dir, &c).unwrap();
+        let (back, msg) = load_config(&dir);
+        assert_eq!((back.sounds, back.next_id, msg), (c.sounds, 5, None));
+        std::fs::write(dir.join("config.json"), "{kaputt").unwrap();
+        let (_, msg) = load_config(&dir);
+        assert!(msg.is_some() && dir.join("config.defekt.json").exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
