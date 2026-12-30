@@ -27,8 +27,6 @@ pub enum Cmd {
     /// Einstellungen in eine Datei sichern bzw. daraus laden
     Backup(PathBuf),
     Restore(PathBuf),
-    /// Das KI-Paket ist geladen
-    AiReady,
     Quit(Sender<()>),
 }
 
@@ -59,8 +57,6 @@ pub struct Core {
     /// Stand der VB-CABLE-Installation
     pub job: Mutex<Job>,
     pub update: Mutex<update::State>,
-    /// Stand des KI-Pakets
-    pub ai: Mutex<update::State>,
     /// Siehe `overlay::NORMAL` und Nachbarn
     pub overlay_mode: AtomicU8,
     on_change: Mutex<Vec<Box<dyn Fn() + Send>>>,
@@ -79,10 +75,44 @@ pub fn default_dir() -> PathBuf {
     std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_default().join("MicTool")
 }
 
+/// Liest Einstellungen, auch ältere: Die KI-Rauschunterdrückung (nur in 1.2.0 bis 1.3.1) gibt es
+/// nicht mehr. War sie an, übernimmt die normale, sonst fällt sie weg.
+fn parse_config(mut v: serde_json::Value) -> Result<Config, serde_json::Error> {
+    fn walk(v: &mut serde_json::Value) {
+        match v {
+            serde_json::Value::Array(a) => {
+                let is = |s: &serde_json::Value, k: &str| s["kind"] == k;
+                if a.iter().any(|s| is(s, "Deep") && s["enabled"] == true) {
+                    if let Some(d) = a.iter_mut().find(|s| is(s, "Denoise")) {
+                        d["enabled"] = true.into();
+                    } else if let Some(d) = a.iter_mut().find(|s| is(s, "Deep") && s["enabled"] == true) {
+                        d["kind"] = "Denoise".into();
+                        d["p"] = serde_json::json!([]);
+                    }
+                }
+                a.retain(|s| !is(s, "Deep"));
+                a.iter_mut().for_each(walk);
+            }
+            serde_json::Value::Object(o) => o.values_mut().for_each(walk),
+            _ => {}
+        }
+    }
+    walk(&mut v);
+    serde_json::from_value(v)
+}
+
+/// Räumt das heruntergeladene KI-Paket früherer Versionen weg (26 MB)
+fn drop_ai_package(dir: &Path) {
+    let d = dir.join("ki");
+    let _ = std::fs::remove_file(d.join("MicTool-KI.dll"));
+    let _ = std::fs::remove_file(d.join("LIZENZEN.txt"));
+    let _ = std::fs::remove_dir(d); // klappt nur, wenn sonst nichts darin liegt
+}
+
 fn load_config(dir: &Path) -> (Config, Option<String>) {
     let path = dir.join("config.json");
     let Ok(text) = std::fs::read_to_string(&path) else { return (Config::default(), None) };
-    match serde_json::from_str::<Config>(&text) {
+    match serde_json::from_str(&text).and_then(parse_config) {
         Ok(mut c) => {
             c.sanitize();
             (c, None)
@@ -100,7 +130,7 @@ fn read_backup(b: &[u8]) -> Result<Config, String> {
     if !v["mics"].is_array() || !v["next_id"].is_number() {
         return Err("Es fehlen die Mikrofone.".into());
     }
-    serde_json::from_value(v).map_err(|e| e.to_string())
+    parse_config(v).map_err(|e| e.to_string())
 }
 
 /// Beim Programmstart ein bereitliegendes Update einspielen. true = MicTool soll sich beenden.
@@ -128,7 +158,7 @@ pub fn short_name(full: &str) -> &str {
 impl Core {
     pub fn start(dir: PathBuf) -> Arc<Core> {
         let _ = std::fs::create_dir_all(&dir);
-        crate::deep::set_home(&dir);
+        drop_ai_package(&dir);
         let (mut cfg, mut message) = load_config(&dir);
         let (tx, rx) = unbounded();
         let t2 = tx.clone();
@@ -157,7 +187,6 @@ impl Core {
             ui_open: AtomicBool::new(false),
             busy: AtomicBool::new(false),
             update: Mutex::new(update::waiting(&dir)),
-            ai: Default::default(),
             dir,
             job: Default::default(),
             overlay_mode: AtomicU8::new(0),
@@ -245,23 +274,6 @@ impl Core {
             *s = Checking;
         }
         update::check(&self.dir, |s| *self.update.lock().unwrap() = s);
-    }
-
-    /// Lädt das KI-Paket im Hintergrund
-    pub fn install_ai(self: &Arc<Self>) {
-        use update::State::*;
-        {
-            let mut s = self.ai.lock().unwrap();
-            if matches!(*s, Checking | Loading(_)) {
-                return;
-            }
-            *s = Checking;
-        }
-        let c = self.clone();
-        std::thread::spawn(move || {
-            update::get_ai(&c.dir, |s| *c.ai.lock().unwrap() = s);
-            c.send(Cmd::AiReady);
-        });
     }
 
     pub fn toggle_mute_all(&self) {
@@ -571,10 +583,6 @@ impl Worker {
                     Err(e) => self.core.say(format!("Das ist keine Sicherung von MicTool: {e}")),
                 }
             }
-            Cmd::AiReady => {
-                self.engine.rebuild(FxKind::Deep);
-                self.apply();
-            }
             Cmd::Sync | Cmd::Rescan | Cmd::Quit(_) => {}
         }
     }
@@ -703,6 +711,27 @@ mod tests {
         let b = serde_json::to_vec(&c.for_backup()).unwrap();
         assert_eq!(read_backup(&b).unwrap().sounds, c.sounds);
         assert!(read_backup(b"{}").is_err() && read_backup(b"[1]").is_err() && read_backup(b"x").is_err());
+        // Einstellungen mit der entfernten KI-Rauschunterdrückung
+        let mut old = Config::default();
+        let slot = |k| crate::model::FxSlot::new(k);
+        old.mics = (0..3).map(|id| crate::model::MicCfg { id, chain: vec![slot(FxKind::Gain), slot(FxKind::Denoise), slot(FxKind::Invert)], ..Default::default() }).collect();
+        let mut v = serde_json::to_value(&old).unwrap();
+        // 0: KI aus, normale an. 1: KI an, normale aus. 2: nur die KI
+        for (m, k, on) in [(0, 0, false), (1, 0, true), (2, 1, true)] {
+            v["mics"][m]["chain"][k] = serde_json::json!({"id": 9, "kind": "Deep", "enabled": on, "p": [100.0]});
+        }
+        v["mics"][1]["chain"][1]["enabled"] = false.into();
+        std::fs::create_dir_all(dir.join("ki")).unwrap();
+        std::fs::write(dir.join("ki/MicTool-KI.dll"), "x").unwrap();
+        drop_ai_package(&dir);
+        assert!(!dir.join("ki").exists());
+        std::fs::write(dir.join("config.json"), v.to_string()).unwrap();
+        let (c, msg) = load_config(&dir);
+        assert!(msg.is_none(), "{msg:?}");
+        let kinds: Vec<Vec<_>> = c.mics.iter().map(|m| m.chain.iter().map(|s| (s.kind, s.enabled)).collect()).collect();
+        let rest = vec![(FxKind::Denoise, true), (FxKind::Invert, true)];
+        assert_eq!(kinds, [rest.clone(), rest.clone(), [vec![(FxKind::Gain, true)], rest].concat()]);
+        assert_eq!(c.mics[2].chain[1].p, slot(FxKind::Denoise).p, "Standardwerte, nicht die der KI");
         std::fs::write(dir.join("config.json"), "{kaputt").unwrap();
         let (_, msg) = load_config(&dir);
         assert!(msg.is_some() && dir.join("config.defekt.json").exists());

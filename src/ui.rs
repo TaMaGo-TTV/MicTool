@@ -54,7 +54,6 @@ pub struct App {
     wizard: Option<Wizard>,
     /// Programme mit Fenster, für die Auswahl bei den Profilen
     apps: (Option<Instant>, Vec<String>),
-    get_ai: bool,
     /// Stumm-Anzeige gerade mit der Maus verschiebbar
     moving: bool,
     speakers: f32,
@@ -247,7 +246,6 @@ impl App {
             autostart: core::autostart(),
             wizard: None,
             apps: (None, vec![]),
-            get_ai: false,
             moving: false,
             speakers: 0.0,
             shot: std::env::var_os("MICTOOL_SHOT").map(|p| (p.into(), 0)),
@@ -707,11 +705,6 @@ impl App {
                 // Muss das Mikrofon hören, wie es ist
                 FxKind::Echo => 0,
                 FxKind::Thump => after(&[FxKind::Echo, FxKind::LowCut]),
-                FxKind::Deep => {
-                    // Zweimal entrauschen kostet nur Klang
-                    c.iter_mut().filter(|s| s.kind == FxKind::Denoise).for_each(|s| s.enabled = false);
-                    c.iter().position(|s| s.kind == FxKind::Denoise).unwrap_or_else(|| c.iter().rposition(|s| [FxKind::Echo, FxKind::LowCut, FxKind::Thump].contains(&s.kind)).map_or(0, |p| p + 1))
-                }
                 _ => end,
             };
             c.insert(at, s);
@@ -724,8 +717,6 @@ impl App {
 
     fn fx_detail(&mut self, ui: &mut Ui, mic: &mut MicCfg, k: usize, sh: &StripShared) {
         let level = self.levels.get(&mic.id).map_or(0.0, |l| l.0);
-        let on = |c: &[FxSlot], k: FxKind| c.iter().any(|s| s.kind == k && s.enabled);
-        let twice = on(&mic.chain, FxKind::Denoise) && on(&mic.chain, FxKind::Deep);
         let s = &mut mic.chain[k];
         let mut remove = false;
         ui.horizontal(|ui| {
@@ -823,11 +814,6 @@ impl App {
                     None => {}
                 }
                 hint(ui, "Die ersten Sekunden lernt der Filter noch. Hörst du dich gerade selbst ab, macht er Pause. Schalte die Echo-Unterdrückung in Discord dann aus, doppelt klingt es schlechter.");
-            }
-            FxKind::Deep if !crate::deep::present() => self.ai_package(ui),
-            FxKind::Denoise | FxKind::Deep if twice => {
-                ui.add_space(4.0);
-                ui.label(RichText::new("Normale und KI-Rauschunterdrückung laufen beide. Schalte eine davon aus, sonst leidet deine Stimme.").color(ACCENT));
             }
             FxKind::Expander | FxKind::Compressor | FxKind::UpwardCompressor => {
                 ui.add_space(6.0);
@@ -1234,30 +1220,6 @@ impl App {
             hint(ui, "Enthält Effekte, Presets, Tasten, Profile und Soundboard. Die Audiodateien selbst sind nicht dabei.");
             self.updates(ui, cfg);
         });
-    }
-
-    /// Der Download-Knopf im Effekt, solange das KI-Paket fehlt
-    fn ai_package(&mut self, ui: &mut Ui) {
-        ui.add_space(6.0);
-        ui.label(RichText::new("Dafür fehlt noch das KI-Paket. Bis dahin lässt dieser Effekt den Ton unverändert durch.").color(ACCENT));
-        ui.horizontal(|ui| match &*self.core.ai.lock().unwrap() {
-            update::State::Checking | update::State::Loading(_) => {
-                ui.spinner();
-                ui.label("KI-Paket wird geladen ...");
-            }
-            s => {
-                if accent_button(ui, "KI-Paket herunterladen").clicked() {
-                    // Erst nach dem Zeichnen, der Stand ist hier noch gesperrt
-                    self.get_ai = true;
-                }
-                if let update::State::Failed(e) = s {
-                    ui.label(RichText::new(e).small().color(RED));
-                }
-            }
-        });
-        if std::mem::take(&mut self.get_ai) {
-            self.core.install_ai();
-        }
     }
 
     fn rules(&mut self, ui: &mut Ui, cfg: &mut Config) {

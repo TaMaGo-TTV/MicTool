@@ -1,8 +1,7 @@
 [package]
 name = "mictool"
-version = "1.3.1"
+version = "1.3.2"
 edition = "2024"
-exclude = ["ki"]
 
 [dependencies]
 crossbeam-channel = "0.5.17"

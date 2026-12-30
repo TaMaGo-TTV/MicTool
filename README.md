@@ -1,6 +1,6 @@
 # MicTool
 
-Mikrofon-Werkzeug für Windows: jedes Mikro bekommt seine eigene Effektkette, dazu Auto-Einrichtung und Soundboard. Läuft im Infobereich, geschrieben in Rust, etwa 13 MB groß. Internet braucht es nur für VB-CABLE, Updates und das freiwillige KI-Paket.
+Mikrofon-Werkzeug für Windows: jedes Mikro bekommt seine eigene Effektkette, dazu Auto-Einrichtung und Soundboard. Läuft im Infobereich, geschrieben in Rust, etwa 13 MB groß. Internet braucht es nur für VB-CABLE und Updates.
 
 ## Herunterladen
 
@@ -33,8 +33,6 @@ Neutral, Bass, Warm, Klar, V-Shape, Radio, Podcast, Luftig oder Kräftig: ein Kl
 
 **Echo:** "Echo-Unterdrückung" rechnet heraus, was aus den Lautsprechern zurück ins Mikro kommt. Mit Kopfhörern überflüssig. Verzögerung 20 ms.
 
-**KI-Rauschunterdrückung:** DeepFilterNet 3, gründlicher als RNNoise, dafür 40 ms Verzögerung. Das Paket ist größer als MicTool selbst und wird erst über den Knopf im Effekt geladen.
-
 ## Stumm-Anzeige
 
 Zeigt über allen Fenstern, dass das Mikro stumm ist: als Schild, Symbol oder Leiste, auch mehrere zugleich. Jede Form ist einzeln schaltbar und hat eigene Größe und Lage. Sichtbar ist sie solange stumm, nur kurz beim Umschalten oder immer. Mit "Frei verschieben" lässt sie sich mit der Maus an jede Stelle ziehen, auch auf einen anderen Bildschirm. Wer stumm redet, wird in Orange gewarnt. An und aus geht auch per Taste oder im Menü des Infobereichs.
@@ -56,7 +54,7 @@ Unter Einstellungen einem Programm ein Klangprofil oder Preset zuordnen. Es gilt
 
 ## Effekte
 
-Rauschunterdrückung (RNNoise), KI-Rauschunterdrückung (DeepFilterNet 3), Echo-Unterdrückung, Tischstoß-Filter, Rausch-Gate mit Einmessen, Expander, Trittschallfilter, Brummfilter, 3-Band-EQ, 10-Band-EQ, parametrischer EQ mit Vorlagen und Live-Spektrum, dynamischer EQ, Klangwaage, De-Esser, Kompressor, Upward Compressor, Auto-Pegel, Limiter, Klangprofil, Verstärkung, Sättigung, Polarität, VST-2.x-Plugins (64 Bit).
+Rauschunterdrückung (RNNoise), Echo-Unterdrückung, Tischstoß-Filter, Rausch-Gate mit Einmessen, Expander, Trittschallfilter, Brummfilter, 3-Band-EQ, 10-Band-EQ, parametrischer EQ mit Vorlagen und Live-Spektrum, dynamischer EQ, Klangwaage, De-Esser, Kompressor, Upward Compressor, Auto-Pegel, Limiter, Klangprofil, Verstärkung, Sättigung, Polarität, VST-2.x-Plugins (64 Bit).
 
 ## Daten
 
@@ -68,14 +66,13 @@ Einstellungen liegen in `%APPDATA%\MicTool\config.json`. Für einen portablen Be
 
 MicTool lädt neue Versionen im Hintergrund, prüft die Prüfsumme und spielt sie beim nächsten Start ein, nie mittendrin. Abschalten geht in den Einstellungen. Quelle sind die Veröffentlichungen in diesem Repo. Weil es privat ist, geht das nur auf PCs, auf denen das GitHub-Werkzeug [gh](https://cli.github.com) installiert und mit einem berechtigten Konto angemeldet ist (`gh auth login`). MicTool ruft nur `gh` auf und bekommt den Zugangsschlüssel nie zu sehen. Alle anderen bekommen `MicTool-Setup.exe` von Hand. Wird das Repo öffentlich, klappt es ohne Änderung bei allen.
 
-**Neue Version veröffentlichen:** Veröffentlichung mit dem Tag `v1.2.3` anlegen und `MicTool-Setup.exe` anhängen. `MicTool-KI-1.zip` muss nur einmal in irgendeiner Veröffentlichung liegen.
+**Neue Version veröffentlichen:** Veröffentlichung mit dem Tag `v1.2.3` anlegen und `MicTool-Setup.exe` anhängen.
 
 ## Entwickeln
 
 ```powershell
 cargo test
 installer\bauen.ps1      # baut Programm und Installer, braucht Inno Setup 6
-installer\bauen-ki.ps1   # baut das KI-Paket, nur nach Änderungen im Ordner ki
 ```
 
 | Datei | Aufgabe |
@@ -86,8 +83,8 @@ installer\bauen-ki.ps1   # baut das KI-Paket, nur nach Änderungen im Ordner ki
 | `engine.rs` | WASAPI-Threads, Mischer, Driftausgleich |
 | `cable.rs` | VB-CABLE installieren, benennen, zurücksetzen |
 | `core.rs` | Kern-Thread, Speichern, Geräteerkennung |
-| `echo.rs`, `deep.rs`, `ki/` | Echo-Unterdrückung, Anbindung des KI-Pakets, das Paket selbst |
-| `apps.rs`, `update.rs` | Laufende Programme erkennen, Updates und KI-Paket laden |
+| `echo.rs` | Echo-Unterdrückung |
+| `apps.rs`, `update.rs` | Laufende Programme erkennen, Updates laden |
 | `overlay.rs` | Stumm-Anzeige über allen Fenstern |
 | `vst.rs` | VST2-Host |
 | `hotkeys.rs`, `tray.rs` | Globale Tasten, Infobereich |
@@ -99,6 +96,5 @@ installer\bauen-ki.ps1   # baut das KI-Paket, nur nach Änderungen im Ordner ki
 
 - **Bibliotheken:** Liste und Lizenztexte stehen in `LIZENZEN-DRITTER.txt`.
 - **Rauschunterdrückung:** [RNNoise](https://github.com/xiph/rnnoise) über `nnnoiseless` (BSD).
-- **KI-Rauschunterdrückung:** [DeepFilterNet 3](https://github.com/Rikorose/DeepFilterNet) über `deep-filter-rt` (MIT/Apache 2.0).
 - **Echo-Unterdrückung:** AEC3 aus WebRTC über `sonora` (BSD).
 - **Zielklang der Auto-Einrichtung:** mittleres Sprachspektrum nach Byrne u. a., 1994.

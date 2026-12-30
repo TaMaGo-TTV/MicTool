@@ -47,7 +47,6 @@ pub fn build(slot: &FxSlot) -> Option<Box<dyn Fx>> {
         FxKind::Invert => Box::new(Invert),
         FxKind::Limiter => Box::new(Limiter::new()),
         FxKind::Thump => Box::new(Thump::default()),
-        FxKind::Deep => Box::new(crate::deep::Deep::new()?),
         FxKind::GraphicEq => Box::new(GraphicEq::default()),
         FxKind::Tilt => Box::new(Tilt::default()),
         FxKind::DynEq => Box::new(DynEq::default()),
@@ -850,8 +849,7 @@ pub mod tests {
         for kind in FxKind::ALL {
             let s = FxSlot::new(kind);
             if build(&s).is_none() {
-                // Deep nur, wenn das KI-Paket fehlt
-                assert!(matches!(kind, FxKind::Vst | FxKind::Echo | FxKind::Deep), "{kind:?}");
+                assert!(matches!(kind, FxKind::Vst | FxKind::Echo), "{kind:?}");
                 continue;
             }
             for sig in [noise(48_000, 1.5), vec![0.0; 48_000], sine(200.0, 1.0, 48_000)] {

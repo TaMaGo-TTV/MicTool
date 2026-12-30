@@ -1,7 +1,6 @@
 pub mod apps;
 pub mod cable;
 pub mod core;
-pub mod deep;
 pub mod devices;
 pub mod dsp;
 pub mod echo;

@@ -153,39 +153,6 @@ fn load(fetch: Fetch, url: &str, sha: &str, to: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Holt das KI-Paket aus der neuesten Veröffentlichung, die eins enthält. Es muss also nicht jedes Mal mit hochgeladen werden.
-fn ai_with(dir: &Path, fetch: Fetch, set: &dyn Fn(State)) -> Result<State, String> {
-    use crate::deep;
-    set(State::Checking);
-    let list = fetch(&format!("{API}repos/{REPO}/releases?per_page=50"), None)?;
-    let list: serde_json::Value = serde_json::from_slice(&list).map_err(|_| "Die Antwort von GitHub ist unverständlich.")?;
-    let name = format!("MicTool-KI-{}.zip", deep::ABI);
-    let found = list.as_array().into_iter().flatten().find_map(|r| asset(r, &name).ok());
-    let (url, sha) = found.ok_or("Das KI-Paket ist noch nicht veröffentlicht.")?;
-    set(State::Loading("KI-Paket".into()));
-    let new = dir.join("ki-neu");
-    let _ = std::fs::remove_dir_all(&new);
-    std::fs::create_dir_all(&new).map_err(|e| e.to_string())?;
-    let r = (|| {
-        let zip = new.join("paket.zip");
-        load(fetch, &url, &sha, &zip)?;
-        let ok = crate::cable::tool("tar.exe").arg("-xf").arg(&zip).arg("-C").arg(&new).status().is_ok_and(|s| s.success());
-        if !ok || !new.join(deep::DLL).is_file() {
-            return Err("Das KI-Paket ließ sich nicht entpacken.".to_string());
-        }
-        let _ = std::fs::remove_file(zip);
-        let _ = std::fs::remove_dir_all(deep::folder(dir));
-        std::fs::rename(&new, deep::folder(dir)).map_err(|e| e.to_string())
-    })();
-    let _ = std::fs::remove_dir_all(&new);
-    r.map(|_| State::Current)
-}
-
-pub fn get_ai(dir: &Path, set: impl Fn(State)) {
-    let r = ai_with(dir, &github, &set);
-    set(r.unwrap_or_else(State::Failed));
-}
-
 pub fn check(dir: &Path, set: impl Fn(State)) {
     let r = check_with(dir, current(), &github, &set);
     set(r.unwrap_or_else(State::Failed));
@@ -289,34 +256,12 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    #[test]
-    fn ai_package_is_found_in_older_releases() {
-        let dir = std::env::temp_dir().join(format!("mictool-ki-{}", std::process::id()));
-        std::fs::create_dir_all(dir.join("quelle")).unwrap();
-        std::fs::write(dir.join("quelle").join(crate::deep::DLL), "dll").unwrap();
-        let zip = dir.join("p.zip");
-        assert!(crate::cable::tool("tar.exe").args(["-a", "-cf"]).arg(&zip).arg("-C").arg(dir.join("quelle")).arg(crate::deep::DLL).status().unwrap().success());
-        let zip = std::fs::read(zip).unwrap();
-        let url = format!("{API}repos/{REPO}/releases/assets/123");
-        let old = answer("v1.0.0", &url, &sha256(&zip)).replace(SETUP, "MicTool-KI-1.zip");
-        let list = format!("[{},{old}]", answer("v2.0.0", &url, &"b".repeat(64)));
-        let fetch = |_: &str, to: Option<&Path>| match to {
-            None => Ok(list.clone().into_bytes()),
-            Some(p) => std::fs::write(p, &zip).map(|_| vec![]).map_err(|e| e.to_string()),
-        };
-        assert_eq!(ai_with(&dir, &fetch, &|_| {}), Ok(State::Current));
-        assert_eq!(std::fs::read(crate::deep::folder(&dir).join(crate::deep::DLL)).unwrap(), b"dll");
-        assert!(!dir.join("ki-neu").exists());
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-
     /// Braucht Internet und in gh ein Konto mit Zugriff: `cargo test --release live -- --ignored --nocapture`
     #[test]
     #[ignore]
     fn live_private_repo() {
         let dir = std::env::temp_dir().join(format!("mictool-live-{}", std::process::id()));
         println!("Update: {:?}", check_with(&dir, [0, 0, 1], &github, &|s| println!("  {s:?}")));
-        println!("KI: {:?}", ai_with(&dir, &github, &|s| println!("  {s:?}")));
         let _ = std::fs::remove_dir_all(dir);
     }
 }

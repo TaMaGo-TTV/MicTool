@@ -1017,11 +1017,6 @@ impl Engine {
         strip.chain = want.to_vec();
     }
 
-    /// Effekte dieser Art beim nächsten `apply` neu erzeugen, etwa weil das KI-Paket jetzt da ist
-    pub fn rebuild(&mut self, kind: FxKind) {
-        self.strips.values_mut().for_each(|s| s.chain.retain(|f| f.kind != kind));
-    }
-
     /// Spielt einen Sound auf Hauptausgang und Abhöre.
     /// Gibt true zurück, wenn dafür erst ein Ausgang geöffnet werden muss (dann `apply` und erneut rufen).
     pub fn play(&mut self, id: u32, clip: &Arc<Clip>, gain: f32, looped: bool, only_monitor: bool) -> bool {

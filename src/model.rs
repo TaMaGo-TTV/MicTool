@@ -40,16 +40,14 @@ pub enum FxKind {
     Vst,
     Thump,
     Echo,
-    Deep,
     GraphicEq,
     Tilt,
     DynEq,
 }
 
 impl FxKind {
-    pub const ALL: [FxKind; 23] = [
+    pub const ALL: [FxKind; 22] = [
         FxKind::Denoise,
-        FxKind::Deep,
         FxKind::Echo,
         FxKind::Thump,
         FxKind::Gate,
@@ -94,7 +92,6 @@ impl FxKind {
             FxKind::Vst => "VST-2.x-Plugin",
             FxKind::Thump => "Tischstoß-Filter",
             FxKind::Echo => "Echo-Unterdrückung",
-            FxKind::Deep => "KI-Rauschunterdrückung",
             FxKind::GraphicEq => "10-Band-Equalizer",
             FxKind::Tilt => "Klangwaage",
             FxKind::DynEq => "Dynamischer EQ",
@@ -122,7 +119,6 @@ impl FxKind {
             FxKind::Vst => "Lädt ein 64-Bit-VST2-Plugin (.dll).",
             FxKind::Thump => "Fängt dumpfe Schläge auf den Tisch und Plopplaute ab. Greift nur in dem Moment ein, deine Stimme behält ihre Tiefe.",
             FxKind::Echo => "Entfernt, was aus deinen Lautsprechern zurück ins Mikro kommt. Mit Kopfhörern brauchst du das nicht.",
-            FxKind::Deep => "Großes neuronales Netz (DeepFilterNet 3). Gründlicher als die normale Rauschunterdrückung, braucht aber mehr CPU und verzögert um 40 ms.",
             FxKind::GraphicEq => "Zehn feste Bänder zum Schieben, wie an der Stereoanlage.",
             FxKind::Tilt => "Ein Regler von dunkel bis hell.",
             FxKind::DynEq => "Senkt oder hebt einen Bereich nur dann, wenn er zu laut wird. Gut gegen Dröhnen und Näseln.",
@@ -238,7 +234,6 @@ impl FxKind {
             FxKind::Thump => {
                 const { &[p("Empfindlichkeit", "%", 0.0, 100.0, 50.0), p("Max. Absenkung", "dB", -40.0, 0.0, -30.0), pl("Bereich bis", "Hz", 80.0, 300.0, 200.0)] }
             }
-            FxKind::Deep => const { &[p("Max. Absenkung", "dB", 6.0, 100.0, 100.0)] },
             FxKind::GraphicEq => {
                 const {
                     &[
