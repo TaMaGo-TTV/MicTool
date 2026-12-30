@@ -3,7 +3,7 @@
 
 use crate::devices::DevList;
 use crate::dsp::{self, Fx, SR, db_to_lin};
-use crate::hidden::Hidden;
+use crate::hidden::{Hidden, REFUSED};
 use crate::model::{ChannelPick, Config, FxKind, FxSlot, MicCfg};
 use crate::sound::{Clip, Cut};
 use crate::vst::VstHost;
@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use wasapi::{
-    AudioClientProperties, DeviceEnumerator, Direction, SampleType, StreamMode, StreamOption, WasapiError, WaveFormat,
+    AudioClient, AudioClientProperties, DeviceEnumerator, Direction, SampleType, StreamMode, StreamOption, WasapiError, WaveFormat,
 };
 
 #[derive(Default)]
@@ -82,6 +82,8 @@ pub const TEST_SECS: f32 = 15.0;
 /// Gemeinsamer Zustand eines Mikros zwischen Audio-Thread und Oberfläche
 #[derive(Default)]
 pub struct StripShared {
+    /// PC-Ton, keine Stimme
+    pub pc: AtomicBool,
     pub status: AtomicU8,
     pub error: Mutex<String>,
     pub in_peak: AtomicF32,
@@ -576,6 +578,17 @@ fn as_f32(b: &[u8]) -> impl Iterator<Item = f32> + '_ {
     b.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
 }
 
+/// Ein Stereo-Sample zu Mono
+fn pick_channel(frame: &[u8], pick: ChannelPick) -> f32 {
+    let mut it = as_f32(frame);
+    let (l, r) = (it.next().unwrap_or(0.0), it.next().unwrap_or(0.0));
+    match pick {
+        ChannelPick::Mix => (l + r) * 0.5,
+        ChannelPick::Left => l,
+        ChannelPick::Right => r,
+    }
+}
+
 fn capture(dev: &str, raw: bool, pick: ChannelPick, stop: &AtomicBool, p: &mut Processor) -> Result<(), WasapiError> {
     let device = DeviceEnumerator::new()?.get_device(dev)?;
     let open = |raw: bool| -> Result<_, WasapiError> {
@@ -617,19 +630,57 @@ fn capture(dev: &str, raw: bool, pick: ChannelPick, stop: &AtomicBool, p: &mut P
             if ch == 1 {
                 mono.extend(as_f32(data));
             } else {
-                mono.extend(data.chunks_exact(8).map(|f| {
-                    let mut it = as_f32(f);
-                    let (l, r) = (it.next().unwrap_or(0.0), it.next().unwrap_or(0.0));
-                    match pick {
-                        ChannelPick::Mix => (l + r) * 0.5,
-                        ChannelPick::Left => l,
-                        ChannelPick::Right => r,
-                    }
-                }));
+                mono.extend(data.chunks_exact(8).map(|f| pick_channel(f, pick)));
             }
             p.run(&mut mono);
             let load = t.elapsed().as_secs_f32() / (got as f32 / SR);
             p.sh.cpu.set(p.sh.cpu.get() * 0.95 + load * 0.05);
+        }
+    }
+    let _ = client.stop_stream();
+    Ok(())
+}
+
+/// Nimmt auf, was alle Programme abspielen, außer MicTool und auf Wunsch dem Sprachchat.
+/// Windows lässt nur ein Programm weg. Das ist der Chat, denn MicTool versteckt seine Ausgaben selbst.
+/// Klappt das Verstecken nicht, muss MicTool es sein: Sonst liefe sein Ton im Kreis.
+fn pc_sound(skip_chat: bool, pick: ChannelPick, stop: &AtomicBool, p: &mut Processor) -> Result<(), WasapiError> {
+    let without = || Some(()).filter(|_| skip_chat && !REFUSED.load(Relaxed)).and_then(|_| crate::apps::voice_chat()).unwrap_or(std::process::id());
+    let pid = without();
+    let mut client = AudioClient::new_application_loopback_client(pid, false).join()?;
+    let fmt = WaveFormat::new(32, 32, SampleType::Float, SR as usize, 2, None);
+    let mode = StreamMode::EventsShared { autoconvert: true, buffer_duration_hns: 400_000 };
+    client.initialize_client(&fmt, Direction::Capture, mode, None)?;
+    let event = client.set_get_eventhandle()?;
+    let cap = client.get_audiocaptureclient()?;
+    let mut bytes = vec![0u8; 4800 * 8];
+    let mut mono: Vec<f32> = Vec::with_capacity(4800);
+    client.start_stream()?;
+    p.sh.status.store(ST_RUN, Relaxed);
+    let mut looked = Instant::now();
+    while !stop.load(Relaxed) {
+        let _ = event.wait_for_event(200);
+        while let Some(n) = cap.get_next_packet_size()?.filter(|n| *n > 0) {
+            if bytes.len() < n as usize * 8 {
+                bytes.resize(n as usize * 8, 0);
+            }
+            let (got, info) = cap.read_from_device(&mut bytes)?;
+            if got == 0 {
+                break;
+            }
+            let t = Instant::now();
+            mono.clear();
+            mono.extend(bytes[..got as usize * 8].chunks_exact(8).map(|f| if info.flags.silent { 0.0 } else { pick_channel(f, pick) }));
+            p.run(&mut mono);
+            let load = t.elapsed().as_secs_f32() / (got as f32 / SR);
+            p.sh.cpu.set(p.sh.cpu.get() * 0.95 + load * 0.05);
+        }
+        // Discord wurde gestartet oder beendet: neu öffnen
+        if looked.elapsed() > Duration::from_secs(2) {
+            looked = Instant::now();
+            if without() != pid {
+                break;
+            }
         }
     }
     let _ = client.stop_stream();
@@ -679,6 +730,7 @@ fn playback(dev: &str, stop: &AtomicBool, m: &mut Mixer) -> Result<(), WasapiErr
     if hide && let Ok(h) = Hidden::open(&device, &fmt) {
         h.fill(|b| m.render(b))?;
         h.client().start_stream()?;
+        REFUSED.store(false, Relaxed);
         m.sh.status.store(ST_RUN, Relaxed);
         while !stop.load(Relaxed) && m.sh.hide.load(Relaxed) {
             h.wait(200);
@@ -708,6 +760,9 @@ fn playback(dev: &str, stop: &AtomicBool, m: &mut Mixer) -> Result<(), WasapiErr
     };
     fill(m)?;
     client.start_stream()?;
+    if hide {
+        REFUSED.store(true, Relaxed);
+    }
     m.sh.status.store(ST_RUN, Relaxed);
     while !stop.load(Relaxed) && m.sh.hide.load(Relaxed) == hide {
         let _ = event.wait_for_event(200);
@@ -830,13 +885,15 @@ impl Engine {
             let sh = self.shared(mic.id);
             sh.muted.store(mic.muted || cfg.mute_all, Relaxed);
             sh.chain_on.store(mic.chain_on, Relaxed);
+            sh.pc.store(mic.is_pc(), Relaxed);
             sh.monitor.store(mic.monitor, Relaxed);
             sh.monitor_gain.set(db_to_lin(mic.monitor_db));
             if !mic.enabled {
                 sh.test.store(TEST_LIVE, Relaxed);
                 continue;
             }
-            let Some(dev) = crate::devices::find(&devs.inputs, &mic.device) else {
+            let dev = if mic.is_pc() { Some(mic.device.id.clone()) } else { crate::devices::find(&devs.inputs, &mic.device).map(|d| d.id.clone()) };
+            let Some(dev) = dev else {
                 sh.status.store(ST_WAIT, Relaxed);
                 *sh.error.lock().unwrap() = "Gerät nicht angeschlossen".into();
                 continue;
@@ -847,7 +904,7 @@ impl Engine {
             };
             let listen = mic.monitor || sh.test.load(Relaxed) != TEST_LIVE;
             let monitor = if listen { self.monitor_id.clone() } else { None };
-            wants.push(Want { mic, dev: dev.id.clone(), main, monitor });
+            wants.push(Want { mic, dev, main, monitor });
         }
 
         // Echo kommt aus den Lautsprechern, also vom Standardgerät und nicht unbedingt vom Abhörgerät
@@ -869,6 +926,10 @@ impl Engine {
             }
         }
 
+        // Beim PC-Ton ohne Sprachchat, bei Mikros ohne die Filter von Windows
+        let special = |m: &MicCfg| if m.is_pc() { m.skip_chat } else { !m.windows_fx };
+        let pc = wants.iter().any(|w| w.mic.is_pc());
+
         // Nicht mehr gebrauchte Mikros stoppen
         let ids: HashSet<u32> = wants.iter().map(|w| w.mic.id).collect();
         let gone: Vec<u32> = self
@@ -876,7 +937,7 @@ impl Engine {
             .iter()
             .filter(|(id, s)| {
                 !ids.contains(id)
-                    || wants.iter().any(|w| w.mic.id == **id && (w.dev.as_str(), !w.mic.windows_fx, w.mic.channel) != (s.key.0.as_str(), s.key.1, s.key.2))
+                    || wants.iter().any(|w| w.mic.id == **id && (w.dev.as_str(), special(w.mic), w.mic.channel) != (s.key.0.as_str(), s.key.1, s.key.2))
             })
             .map(|(id, _)| *id)
             .collect();
@@ -916,7 +977,8 @@ impl Engine {
         // Im Mitschnitt des PC-Tons käme es ein zweites Mal. Die Echo-Unterdrückung hört am Gerät mit, das geht weiter.
         let cable = |id: &str| devs.outputs.iter().any(|d| d.id == id && d.cable);
         let through_cable = self.main_id.as_deref().is_some_and(cable);
-        let hide = |id: &str| through_cable || cable(id);
+        // Auch der PC-Ton darf nichts davon wieder einfangen.
+        let hide = |id: &str| pc || through_cable || cable(id);
         for k in need {
             let hide = hide(&k);
             if let Some(s) = self.sinks.get(&k) {
@@ -947,11 +1009,11 @@ impl Engine {
             if !self.strips.contains_key(&id) {
                 let (tx, rx) = unbounded();
                 let mut proc = Processor::new(sh.clone(), rx, self.garbage_tx.clone());
-                let (dev, raw, ch) = (w.dev.clone(), !w.mic.windows_fx, w.mic.channel);
+                let (dev, raw, ch, pc) = (w.dev.clone(), special(w.mic), w.mic.channel, w.mic.is_pc());
                 let s2 = sh.clone();
                 let _worker = Worker::spawn("mikro", move |stop| {
                     rt_thread_setup();
-                    keep_open(&stop, &s2.status, &s2.error, || capture(&dev, raw, ch, &stop, &mut proc));
+                    keep_open(&stop, &s2.status, &s2.error, || if pc { pc_sound(raw, ch, &stop, &mut proc) } else { capture(&dev, raw, ch, &stop, &mut proc) });
                 });
                 self.strips.insert(
                     id,

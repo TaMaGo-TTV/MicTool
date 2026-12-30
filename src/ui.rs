@@ -434,7 +434,7 @@ impl App {
                 ui.ctx().load_texture("logo", img, egui::TextureOptions::LINEAR)
             })
         });
-        let quiet = silent(cfg);
+        let quiet = cfg.all_muted();
         let (r, resp) = ui.allocate_exact_size(vec2(36.0, 36.0), Sense::hover());
         ui.painter().image(logo[quiet as usize].id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), egui::Color32::WHITE);
         resp.on_hover_text(if quiet { "Gerade hört dich niemand" } else { "Dein Mikrofon ist an" });
@@ -501,7 +501,8 @@ impl App {
             }
             let at = |x: f32, w: f32| Rect::from_min_size(pos2(x, r.top()), vec2(w, r.height()));
             let mut c = ui.new_child(egui::UiBuilder::new().max_rect(at(r.left() + 8.0, 24.0).shrink2(vec2(0.0, 12.0))).id_salt(("aktiv", id)));
-            toggle(&mut c, &mut m.enabled, "Mikrofon benutzen").on_hover_text("Mikrofon benutzen");
+            let use_it = if m.is_pc() { "PC-Ton benutzen" } else { "Mikrofon benutzen" };
+            toggle(&mut c, &mut m.enabled, use_it).on_hover_text(use_it);
 
             let side = at(r.right() - 76.0, 76.0);
             let x = r.left() + 40.0;
@@ -542,6 +543,14 @@ impl App {
                 }
             }
         }
+        if !cfg.mics.iter().any(|m| m.is_pc()) {
+            ui.add_space(8.0);
+            let (_, resp) = list_row(ui, false, ic::SPEAKER, "PC-Ton hinzufügen", "", DIM);
+            if resp.on_hover_text("Schickt Musik, Spiele und Videos zusätzlich in dein virtuelles Mikrofon").clicked() {
+                let id = cfg.add_pc();
+                self.open_mic(cfg, id);
+            }
+        }
     }
 
     /// Fußleiste: links der Zustand, rechts Aufnehmen, Abhören und Stummschalten
@@ -559,10 +568,12 @@ impl App {
             }
             if let (Some(i), Some(sh)) = (mic, sh.as_ref().filter(|_| self.wizard.is_none())) {
                 let m = &mut cfg.mics[i];
-                if icon_button(ui, ic::HEAD, m.monitor.then_some(ACCENT), "Dich selbst über Kopfhörer hören").clicked() {
+                if !m.is_pc() && icon_button(ui, ic::HEAD, m.monitor.then_some(ACCENT), "Dich selbst über Kopfhörer hören").clicked() {
                     m.monitor = !m.monitor;
                 }
-                self.test_buttons(ui, sh);
+                if !cfg.mics[i].is_pc() {
+                    self.test_buttons(ui, sh);
+                }
             }
             ui.add_space(8.0);
             let rest = ui.available_rect_before_wrap();
@@ -587,7 +598,8 @@ impl App {
                 w.cancel(&self.core, cfg);
             }
             ui.heading(short_name(&cfg.mics[i].device.name));
-            ui.label("Dieses Mikrofon ist aus. Seine Effekte bleiben gespeichert.");
+            let pc = cfg.mics[i].is_pc();
+            ui.label(if pc { "Der PC-Ton ist aus. Seine Effekte bleiben gespeichert." } else { "Dieses Mikrofon ist aus. Seine Effekte bleiben gespeichert." });
             ui.add_space(4.0);
             if accent_button(ui, "Einschalten").clicked() {
                 cfg.mics[i].enabled = true;
@@ -607,18 +619,28 @@ impl App {
             }
             return;
         }
+        let mut remove = false;
         ui.horizontal(|ui| {
             if let Some(k) = segment(ui, "ansicht", &[("Überblick", !self.detail, ""), ("Effekt", self.detail, "")]) {
                 self.detail = k == 1;
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.button("Auto-Einrichtung").on_hover_text("Misst Raum, Tastatur, Maus und deine Stimme und stellt alles passend ein").clicked() {
+                if cfg.mics[i].is_pc() {
+                    if ui.button("Entfernen").on_hover_text("Nimmt den PC-Ton wieder aus der Liste").clicked() {
+                        remove = true;
+                    }
+                } else if ui.button("Auto-Einrichtung").on_hover_text("Misst Raum, Tastatur, Maus und deine Stimme und stellt alles passend ein").clicked() {
                     sh.test.store(TEST_LIVE, Relaxed);
                     self.wizard = Some(Wizard::new(id));
                 }
                 self.preset_menu(ui, cfg, i);
             });
         });
+        if remove {
+            cfg.mics.remove(i);
+            self.detail = false;
+            return;
+        }
         ui.add_space(4.0);
         ScrollArea::vertical().id_salt(("mikro", self.detail)).auto_shrink(false).show(ui, |ui| {
             if view.devs.main_out(&cfg.main_out).is_none() && cfg.mics[i].output.is_none() {
@@ -666,7 +688,11 @@ impl App {
                 paint_meter(ui, Rect::from_min_max(pos2(r.left() + 84.0, r.center().y - 4.0), pos2(r.right() - 76.0, r.center().y + 4.0)), v, &[]);
             }
         });
-        card(ui, "Klang", |ui| tone_row(ui, cfg, i));
+        if cfg.mics[i].is_pc() {
+            card(ui, "", |ui| pc_rows(ui, &mut cfg.mics[i]));
+        } else {
+            card(ui, "Klang", |ui| tone_row(ui, cfg, i));
+        }
         let m = &mut cfg.mics[i];
         let Some(s) = m.chain.iter_mut().find(|s| s.kind == FxKind::ParamEq) else { return };
         card(ui, "", |ui| {
@@ -774,7 +800,8 @@ impl App {
             TalkMode::PushToTalk => format!("Sprechtaste {}", hotkeys::label(&m.talk_key)),
             TalkMode::PushToMute => format!("Stummtaste {}", hotkeys::label(&m.talk_key)),
         };
-        self.chain_row(ui, Sel::Input, ic::MIC, "Eingang", &talk, true);
+        let sym = if m.is_pc() { ic::SPEAKER } else { ic::MIC };
+        self.chain_row(ui, Sel::Input, sym, "Eingang", &talk, true);
 
         let top = ui.cursor().top();
         let n = cfg.mics[i].chain.len();
@@ -1067,6 +1094,10 @@ impl App {
                 m.channel = T[k].0;
             }
         });
+        if m.is_pc() {
+            skip_chat_row(ui, m);
+            return;
+        }
         toggle_row(ui, &mut m.windows_fx, "Windows-Klangverbesserungen zulassen", "Besser aus lassen: Windows filtert sonst zusätzlich und schneidet leise Stellen ab.");
     }
 
@@ -1542,9 +1573,10 @@ impl App {
                 });
                 card(ui, "Nicht mehr angeschlossene Mikrofone", |ui| {
                     hint(ui, "Neue Mikrofone erscheinen von selbst links in der Liste. Alte kannst du hier entfernen.");
+                    let lost = |m: &crate::model::MicCfg| !m.is_pc() && crate::devices::find(&view.devs.inputs, &m.device).is_none();
                     let mut gone = None;
                     for (k, m) in cfg.mics.iter().enumerate() {
-                        if crate::devices::find(&view.devs.inputs, &m.device).is_none() {
+                        if lost(m) {
                             ui.horizontal(|ui| {
                                 ui.label(short_name(&m.device.name));
                                 if ui.button("Entfernen").clicked() {
@@ -1555,7 +1587,7 @@ impl App {
                     }
                     match gone {
                         Some(k) => drop(cfg.mics.remove(k)),
-                        None if !cfg.mics.iter().any(|m| crate::devices::find(&view.devs.inputs, &m.device).is_none()) => {
+                        None if !cfg.mics.iter().any(lost) => {
                             ui.label("Alle sind angeschlossen.");
                         }
                         None => {}
@@ -1766,7 +1798,7 @@ impl App {
                 ui.horizontal(|ui| {
                     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width() - 80.0, CONTROL), Sense::hover());
                     text_elided(ui, r.left_center(), r.width(), short_name(&m.device.name), 14.0, TEXT);
-                    if icon_button(ui, ic::HEAD, m.monitor.then_some(ACCENT), "Dich selbst hören").clicked() {
+                    if !m.is_pc() && icon_button(ui, ic::HEAD, m.monitor.then_some(ACCENT), "Dich selbst hören").clicked() {
                         m.monitor = !m.monitor;
                     }
                     let sym = if m.muted { ic::MIC_OFF } else { ic::MIC };
@@ -1777,6 +1809,9 @@ impl App {
                 });
                 let lv = self.levels.get(&m.id).map_or(0.0, |l| l.1);
                 meter(ui, vec2(ui.available_width(), 6.0), lv, &[]);
+                if m.is_pc() {
+                    return pc_volume(ui, m);
+                }
                 toggle_row(ui, &mut m.chain_on, "Effekte", "");
                 tone_row(ui, cfg, i);
             });
@@ -1784,9 +1819,21 @@ impl App {
     }
 }
 
-/// Kein eingeschaltetes Mikro ist gerade zu hören
-fn silent(cfg: &Config) -> bool {
-    cfg.mute_all || cfg.mics.iter().any(|m| m.enabled) && cfg.mics.iter().all(|m| !m.enabled || m.muted)
+/// Lautstärke des PC-Tons: der erste Verstärkungs-Effekt
+fn pc_volume(ui: &mut Ui, m: &mut crate::model::MicCfg) {
+    if let Some(s) = m.chain.iter_mut().find(|s| s.kind == FxKind::Gain) {
+        param(ui, &ParamSpec { name: "Lautstärke", unit: "dB", min: -30.0, max: 30.0, default: -12.0, log: false }, &mut s.p[0]);
+    }
+}
+
+fn skip_chat_row(ui: &mut Ui, m: &mut crate::model::MicCfg) {
+    toggle_row(ui, &mut m.skip_chat, "Discord und TeamSpeak weglassen", "Sonst hören sich deine Freunde selbst. Läuft beides, bleibt nur Discord draußen. Im Browser geht das nicht.");
+}
+
+fn pc_rows(ui: &mut Ui, m: &mut crate::model::MicCfg) {
+    pc_volume(ui, m);
+    skip_chat_row(ui, m);
+    hint(ui, "Alles, was dein PC abspielt, geht mit ins virtuelle Mikrofon. Streamst du in Discord mit Ton, schalte ihn hier stumm, sonst hören Zuschauer es doppelt.");
 }
 
 fn default_sel(chain: &[FxSlot]) -> Sel {
@@ -1809,17 +1856,19 @@ fn state(cfg: &Config, view: &View, mic: Option<(usize, &StripShared)>) -> (Stri
             TEST_PLAY => return ("Testaufnahme läuft".into(), ACCENT, "Nur du hörst sie, dreh dabei an den Reglern".into()),
             _ => {}
         }
+        let name = if cfg.mics[i].is_pc() { "PC-Ton" } else { "Mikrofon" };
         if cfg.mute_all || cfg.mics[i].muted {
-            return ("Mikrofon ist stumm".into(), RED, String::new());
+            return (format!("{name} ist stumm"), RED, String::new());
         }
         if sh.talk_blocked.load(Relaxed) {
             return ("Sprechtaste sperrt".into(), ACCENT, String::new());
         }
-        return ("Mikrofon ist an".into(), TEXT, tip);
+        return (format!("{name} ist an"), TEXT, tip);
     }
-    match cfg.mics.iter().filter(|m| m.enabled).count() {
+    match cfg.mics.iter().filter(|m| m.enabled && !m.is_pc()).count() {
+        0 if cfg.mics.iter().any(|m| m.enabled) => ("Nur der PC-Ton ist an".into(), TEXT, tip),
         0 => ("Kein Mikrofon eingeschaltet".into(), DIM, String::new()),
-        _ if silent(cfg) => ("Du bist stumm".into(), RED, String::new()),
+        _ if cfg.all_muted() => ("Du bist stumm".into(), RED, String::new()),
         1 => ("Mikrofon ist an".into(), TEXT, tip),
         n => (format!("{n} Mikrofone eingeschaltet"), TEXT, tip),
     }

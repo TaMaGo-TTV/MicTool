@@ -1,11 +1,11 @@
 [package]
 name = "mictool"
-version = "1.6.2"
+version = "1.7.0"
 edition = "2024"
 
 [dependencies]
 crossbeam-channel = "0.5.17"
-eframe = { version = "0.38.1", default-features = false, features = ["glow", "default_fonts"] }
+eframe = { version = "0.38.1", default-features = false, features = ["glow", "default_fonts", "clipboard"] }
 nnnoiseless = { version = "0.5.2", default-features = false }
 qrcodegen = "1.8.0"
 rfd = "0.18.0"

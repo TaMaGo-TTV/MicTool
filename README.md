@@ -49,6 +49,10 @@ Dateien ins Fenster ziehen, Taste belegen, fertig. Über die drei Punkte einer K
 
 Meldet sich oben im Bild und mit einem Ton nur für dich, wenn ein laufendes Mikro die Verbindung verliert, 15 Sekunden lang überhaupt nichts mehr liefert oder dauernd übersteuert. Solange du in MicTool stumm bist, zählen Stille und Übersteuern nicht. Mikros, die in Sprechpausen von selbst ganz still werden, erkennt er und wartet dann drei Minuten. Jede Meldung ist einzeln abschaltbar.
 
+## PC-Ton
+
+"PC-Ton hinzufügen" unten in der Mikro-Liste schickt alles, was der PC abspielt, zusätzlich ins virtuelle Mikrofon: Musik, Spiele, Videos. Er steht dann wie ein Mikro in der Liste, mit eigener Lautstärke, Stummschaltung und Effekten, und ist mono. Discord oder TeamSpeak bleiben draußen, sonst hörten sich die Freunde selbst. Läuft beides, gilt das nur für Discord. Im Browser geöffnete Chats lassen sich nicht weglassen. Was MicTool selbst abspielt, ist nie dabei. Braucht Windows 11.
+
 ## Fernbedienung
 
 Ab Werk aus. MicTool öffnet dafür einen kleinen Webserver auf Port 47370.
@@ -117,7 +121,7 @@ android\bauen.ps1        # baut die Android-App neu, was sie braucht, steht oben
 | `hotkeys.rs`, `tray.rs` | Globale Tasten, Infobereich |
 | `ui.rs`, `widgets.rs` | Oberfläche (egui) |
 
-`cargo run --release --example einrichten -- sprache.wav` prüft die Auto-Einrichtung ohne Mikro. `cargo run --example live` öffnet alle echten Mikros und zeigt Pegel, CPU und Aussetzer (vorher `MICTOOL_DIR` auf einen Testordner setzen). `cargo run --release --example stream` prüft, dass Mitschnitte MicTool nicht enthalten. `tests/vst.rs` prüft mit `MICTOOL_TEST_VST` ein echtes Plugin.
+`cargo run --release --example einrichten -- sprache.wav` prüft die Auto-Einrichtung ohne Mikro. `cargo run --example live` öffnet alle echten Mikros und zeigt Pegel, CPU und Aussetzer (vorher `MICTOOL_DIR` auf einen Testordner setzen). `cargo run --release --example pcton` prüft den PC-Ton (Ablauf steht oben in der Datei). `cargo run --release --example stream` prüft, dass Mitschnitte MicTool nicht enthalten. `tests/vst.rs` prüft mit `MICTOOL_TEST_VST` ein echtes Plugin.
 
 Die App ist auf 320 bis 800 dp Breite, 100 bis 200 % Schrift, quer und auf Falthandy geprüft. Nach Änderungen an `Main.java` wieder so prüfen. Neue Fassung der Android-App: `versionCode` im Manifest und `APP_VERSION` in `remote.rs` erhöhen, `android\bauen.ps1` laufen lassen und die APK mit einchecken. Der Signaturschlüssel liegt nur auf dem Bau-PC in `%LOCALAPPDATA%\Programs\MicTool\.schluessel` (versteckt).
 

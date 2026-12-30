@@ -578,6 +578,17 @@ pub struct MicCfg {
     pub talk: TalkMode,
     pub talk_key: Hotkey,
     pub mute_key: Hotkey,
+    /// Nur beim PC-Ton: Discord und TeamSpeak weglassen, sonst hören sich die Freunde selbst
+    pub skip_chat: bool,
+}
+
+/// Kennung der Quelle "PC-Ton": was aus den Lautsprechern kommt, wird wie ein Mikro behandelt
+pub const PC_ID: &str = "pc-ton";
+
+impl MicCfg {
+    pub fn is_pc(&self) -> bool {
+        self.device.id == PC_ID
+    }
 }
 
 impl Default for MicCfg {
@@ -597,6 +608,7 @@ impl Default for MicCfg {
             talk: TalkMode::Open,
             talk_key: Hotkey::default(),
             mute_key: Hotkey::default(),
+            skip_chat: true,
         }
     }
 }
@@ -856,6 +868,19 @@ impl Config {
         self.mics[mic].chain = chain;
     }
 
+    /// Nimmt den PC-Ton als weitere Quelle auf und gibt deren ID zurück
+    pub fn add_pc(&mut self) -> u32 {
+        if let Some(m) = self.mics.iter().find(|m| m.is_pc()) {
+            return m.id;
+        }
+        let id = self.new_id();
+        let device = DevRef { id: PC_ID.into(), name: "PC-Ton".into() };
+        self.mics.push(MicCfg { id, device, enabled: true, ..Default::default() });
+        // Unter die Stimme gelegt, und ohne Filter, die für Sprache gedacht sind
+        self.assign_chain(self.mics.len() - 1, vec![FxSlot::with(FxKind::Gain, &[-12.0]), FxSlot::with(FxKind::Limiter, &[])]);
+        id
+    }
+
     /// Das Klangprofil des Mikros. Fehlt es in der Kette, kommt es vor die Lautstärkeregelung.
     pub fn tone_mut(&mut self, mic: usize) -> &mut FxSlot {
         let id = self.next_id;
@@ -913,7 +938,7 @@ impl Config {
         self.end_rule();
         if let Some(w) = want {
             let mut saved = vec![];
-            for i in (0..self.mics.len()).filter(|i| self.mics[*i].enabled).collect::<Vec<_>>() {
+            for i in (0..self.mics.len()).filter(|i| self.mics[*i].enabled && !self.mics[*i].is_pc()).collect::<Vec<_>>() {
                 saved.push((self.mics[i].id, self.mics[i].chain.clone()));
                 match &w.act {
                     RuleAct::Tone(k) => {
@@ -954,9 +979,10 @@ impl Config {
         *self = new;
     }
 
-    /// Kommt von keinem aktiven Mikro etwas durch?
+    /// Kommt von keinem aktiven Mikro etwas durch? Der PC-Ton zählt nur, wenn sonst nichts an ist.
     pub fn all_muted(&self) -> bool {
-        let mut on = self.mics.iter().filter(|m| m.enabled).peekable();
+        let voice = self.mics.iter().any(|m| m.enabled && !m.is_pc());
+        let mut on = self.mics.iter().filter(|m| m.enabled && !(voice && m.is_pc())).peekable();
         self.mute_all || (on.peek().is_some() && on.all(|m| m.muted))
     }
 
@@ -1071,6 +1097,16 @@ mod tests {
         assert!(!c.all_muted());
         c.mute_all = true;
         assert!(c.all_muted());
+        // Läuft nur noch der PC-Ton, ist die Stimme trotzdem stumm
+        c.mute_all = false;
+        c.mics[1].muted = true;
+        let pc = c.add_pc();
+        assert!(c.all_muted() && !c.mics[2].muted && c.mics[2].skip_chat);
+        assert_eq!((c.add_pc(), c.mics.len()), (pc, 3), "nur einmal");
+        c.mics[0].muted = false;
+        c.mics[2].muted = true;
+        assert!(!c.all_muted());
+        c.mute_all = true;
         c.overlay.parts[0].x = f32::NAN;
         c.overlay.parts[1].size = 9e9;
         c.sanitize();

@@ -454,7 +454,7 @@ impl Worker {
         self.watched = now;
         let (g, mics) = {
             let c = self.core.cfg.lock().unwrap();
-            let mics: Vec<_> = c.mics.iter().filter(|m| m.enabled).map(|m| (m.id, m.device.name.clone(), m.muted || c.mute_all)).collect();
+            let mics: Vec<_> = c.mics.iter().filter(|m| m.enabled && !m.is_pc()).map(|m| (m.id, m.device.name.clone(), m.muted || c.mute_all)).collect();
             (c.guard.clone(), mics)
         };
         if !g.on || self.core.busy.load(Relaxed) {
@@ -584,10 +584,12 @@ impl Worker {
         }
         let cfg = self.core.cfg.lock().unwrap().clone();
         let main = self.devs.main_out(&cfg.main_out);
+        // Der PC-Ton gibt dem Kabel nur dann den Namen, wenn kein Mikro an ist
+        let voice = cfg.mics.iter().any(|m| m.enabled && !m.is_pc());
         let used: Vec<(String, String)> = cfg
             .mics
             .iter()
-            .filter(|m| m.enabled)
+            .filter(|m| m.enabled && !(voice && m.is_pc()))
             .filter_map(|m| {
                 let out = match &m.output {
                     Some(r) => devices::find(&self.devs.outputs, r),

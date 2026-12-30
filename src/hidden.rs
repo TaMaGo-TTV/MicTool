@@ -6,6 +6,7 @@
 
 use std::ffi::c_void;
 use std::ptr::null_mut;
+use std::sync::atomic::AtomicBool;
 use wasapi::{AudioClient, Device, Handle, WasapiError, WaveFormat};
 use windows_core::{GUID, HRESULT};
 
@@ -16,6 +17,9 @@ const AUTOCONVERTPCM: u32 = 0x8000_0000;
 const IID_RENDER: GUID = GUID::from_u128(0xF294ACFC_3146_4483_A7BF_ADDCA7C260E2);
 
 type Obj = *mut c_void;
+
+/// Windows hat den Schalter abgelehnt, MicTool ist in Mitschnitten also zu hören
+pub static REFUSED: AtomicBool = AtomicBool::new(false);
 
 /// Zeiger auf Methode `i` eines COM-Objekts
 unsafe fn method(o: Obj, i: usize) -> Obj {

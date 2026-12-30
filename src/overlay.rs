@@ -445,7 +445,7 @@ impl State {
 
     /// Redet gerade jemand, obwohl alles stumm ist? Einzelne Knackser zählen nicht.
     fn talking(&mut self) -> bool {
-        let top = self.core.strips.lock().unwrap().values().map(|s| s.muted_peak.take()).fold(0.0, f32::max);
+        let top = self.core.strips.lock().unwrap().values().filter(|s| !s.pc.load(Relaxed)).map(|s| s.muted_peak.take()).fold(0.0, f32::max);
         if !self.muted || !self.cfg.warn {
             return false;
         }

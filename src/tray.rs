@@ -85,7 +85,9 @@ fn menu(cfg: &Config) -> Menu {
         let id = mic.id;
         let s = Submenu::new(short_name(&mic.device.name), true);
         let _ = s.append(&CheckMenuItem::with_id(format!("mute:{id}"), "Stumm", true, mic.muted, None));
-        let _ = s.append(&CheckMenuItem::with_id(format!("mon:{id}"), "Abhören", true, mic.monitor, None));
+        if !mic.is_pc() {
+            let _ = s.append(&CheckMenuItem::with_id(format!("mon:{id}"), "Abhören", true, mic.monitor, None));
+        }
         let _ = s.append(&CheckMenuItem::with_id(format!("fx:{id}"), "Effekte", true, mic.chain_on, None));
         let c = Submenu::new("Preset laden", true);
         for n in builtin_chains().iter().map(|(n, _)| n.to_string()).chain(cfg.chain_presets.iter().map(|p| p.name.clone())) {
