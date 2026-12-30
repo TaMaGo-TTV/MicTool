@@ -90,7 +90,7 @@ Einstellungen liegen in `%APPDATA%\MicTool\config.json`. Für einen portablen Be
 
 ## Updates
 
-MicTool lädt neue Versionen im Hintergrund, prüft die Prüfsumme und spielt sie beim nächsten Start ein, nie mittendrin. Abschalten geht in den Einstellungen. Quelle sind die Veröffentlichungen in diesem Repo. Weil es privat ist, geht das nur auf PCs, auf denen das GitHub-Werkzeug [gh](https://cli.github.com) installiert und mit einem berechtigten Konto angemeldet ist (`gh auth login`). MicTool ruft nur `gh` auf und bekommt den Zugangsschlüssel nie zu sehen. Alle anderen bekommen `MicTool-Setup.exe` von Hand. Wird das Repo öffentlich, klappt es ohne Änderung bei allen.
+MicTool lädt neue Versionen im Hintergrund, prüft die Prüfsumme und spielt sie beim nächsten Start ein, nie mittendrin. Abschalten geht in den Einstellungen. Quelle sind die Veröffentlichungen in diesem Repo. Ein GitHub-Konto braucht dafür niemand.
 
 **Neue Version veröffentlichen:** Veröffentlichung mit dem Tag `v1.2.3` anlegen und `MicTool-Setup.exe` anhängen.
 
