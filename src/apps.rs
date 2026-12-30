@@ -44,6 +44,22 @@ fn root_of(all: &HashMap<u32, (String, u32)>, names: &[&str]) -> Option<u32> {
     })
 }
 
+/// Welche der gefundenen Programme aufgenommen werden. Zu jedem gehören seine Kinder.
+pub fn to_record(found: &HashSet<u32>, skip_chat: bool) -> HashSet<u32> {
+    choose(&processes(), found, std::process::id(), if skip_chat { &CHATS } else { &[] })
+}
+
+fn choose(all: &HashMap<u32, (String, u32)>, found: &HashSet<u32>, me: u32, skip: &[&str]) -> HashSet<u32> {
+    // Der Prozess und alle über ihm. Nummern werden wiederverwendet, daher die Grenze gegen Kreise.
+    let line = |pid: u32| std::iter::successors(Some(pid), |p| all.get(p).map(|e| e.1).filter(|e| *e != 0)).take(32);
+    let banned = |pid: u32| pid == me || all.get(&pid).is_some_and(|p| skip.contains(&p.0.as_str()));
+    // Wer über MicTool oder dem Chat steht, brächte sie mit
+    let above: HashSet<u32> = all.keys().filter(|p| banned(**p)).flat_map(|p| line(*p)).collect();
+    let good: HashSet<u32> = found.iter().copied().filter(|p| !above.contains(p) && !line(*p).any(banned)).collect();
+    // Kinder eines ohnehin aufgenommenen Programms wären doppelt
+    good.iter().copied().filter(|p| !line(*p).skip(1).any(|e| good.contains(&e))).collect()
+}
+
 /// Nur Programme mit sichtbarem Fenster, zum Auswählen
 pub fn with_window() -> Vec<String> {
     unsafe extern "system" fn each(w: HWND, out: LPARAM) -> i32 {
@@ -86,6 +102,19 @@ mod tests {
         assert_eq!(super::root_of(&all, &super::CHATS), Some(20));
         all.retain(|_, p| p.0 != "discord.exe");
         assert_eq!(super::root_of(&all, &super::CHATS), Some(5));
+        // 40 ist der Browser, 41 sein Kind, 7 MicTool, 8 dessen Kind
+        for (p, n, e) in [(20, "discord.exe", 4), (30, "discord.exe", 20), (40, "browser.exe", 4), (41, "browser.exe", 40), (7, "mictool.exe", 4), (8, "hilfe.exe", 7)] {
+            all.insert(p, (n.to_string(), e));
+        }
+        let pick = |f: &[u32], skip: &[&str]| {
+            let mut v: Vec<_> = super::choose(&all, &f.iter().copied().collect(), 7, skip).into_iter().collect();
+            v.sort();
+            v
+        };
+        assert_eq!(pick(&[4, 5, 7, 8, 30, 40, 41], &super::CHATS), [40], "ohne Chats, MicTool und alles darüber");
+        assert_eq!(pick(&[7, 30, 41], &[]), [30, 41]);
+        all.remove(&20);
+        all.remove(&30);
         all.remove(&5);
         assert_eq!(super::root_of(&all, &super::CHATS), None);
     }

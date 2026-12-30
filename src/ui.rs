@@ -650,10 +650,10 @@ impl App {
                 hint(ui, &format!("Profil für {} ist aktiv: {}. Endet das Programm, gilt wieder dein normaler Klang.", crate::apps::title(&r.exe), act_name(&r.act)));
             }
             if !self.detail {
-                return self.overview(ui, cfg, i, &sh);
+                return self.overview(ui, cfg, i, &sh, view);
             }
             card(ui, "", |ui| match self.sel {
-                Sel::Input => self.input_detail(ui, cfg, i),
+                Sel::Input => self.input_detail(ui, cfg, i, view),
                 Sel::Output => self.output_detail(ui, cfg, i, &sh, view),
                 Sel::Fx(f) => match cfg.mics[i].chain.iter().position(|s| s.id == f) {
                     Some(k) => self.fx_detail(ui, &mut cfg.mics[i], k, &sh),
@@ -664,7 +664,7 @@ impl App {
     }
 
     /// Pegel, Klang und Equalizer auf einen Blick
-    fn overview(&mut self, ui: &mut Ui, cfg: &mut Config, i: usize, sh: &StripShared) {
+    fn overview(&mut self, ui: &mut Ui, cfg: &mut Config, i: usize, sh: &StripShared, view: &View) {
         let (inp, out) = self.levels.get(&cfg.mics[i].id).copied().unwrap_or_default();
         card(ui, "", |ui| {
             let m = &mut cfg.mics[i];
@@ -689,7 +689,7 @@ impl App {
             }
         });
         if cfg.mics[i].is_pc() {
-            card(ui, "", |ui| pc_rows(ui, &mut cfg.mics[i]));
+            card(ui, "", |ui| pc_rows(ui, &mut cfg.mics[i], view));
         } else {
             card(ui, "Klang", |ui| tone_row(ui, cfg, i));
         }
@@ -1067,10 +1067,15 @@ impl App {
 
     // ------------------------------------------------------------ Eingang, Ausgang
 
-    fn input_detail(&mut self, ui: &mut Ui, cfg: &mut Config, i: usize) {
+    fn input_detail(&mut self, ui: &mut Ui, cfg: &mut Config, i: usize, view: &View) {
         let m = &mut cfg.mics[i];
         ui.heading("Eingang");
-        hint(ui, &m.device.name);
+        if m.is_pc() {
+            section(ui, "Quelle");
+            source_rows(ui, m, view);
+        } else {
+            hint(ui, &m.device.name);
+        }
         section(ui, "Sprechtaste");
         ui.horizontal(|ui| {
             const T: [(TalkMode, &str); 3] = [(TalkMode::Open, "Immer offen"), (TalkMode::PushToTalk, "Push-to-Talk"), (TalkMode::PushToMute, "Push-to-Mute")];
@@ -1095,7 +1100,6 @@ impl App {
             }
         });
         if m.is_pc() {
-            skip_chat_row(ui, m);
             return;
         }
         toggle_row(ui, &mut m.windows_fx, "Windows-Klangverbesserungen zulassen", "Besser aus lassen: Windows filtert sonst zusätzlich und schneidet leise Stellen ab.");
@@ -1826,14 +1830,18 @@ fn pc_volume(ui: &mut Ui, m: &mut crate::model::MicCfg) {
     }
 }
 
-fn skip_chat_row(ui: &mut Ui, m: &mut crate::model::MicCfg) {
-    toggle_row(ui, &mut m.skip_chat, "Discord und TeamSpeak weglassen", "Sonst hören sich deine Freunde selbst. Läuft beides, bleibt nur Discord draußen. Im Browser geht das nicht.");
+/// Woher der PC-Ton kommt
+fn source_rows(ui: &mut Ui, m: &mut crate::model::MicCfg, view: &View) {
+    let list: Vec<DevInfo> = view.devs.outputs.iter().filter(|d| !d.cable).cloned().collect();
+    device_combo(ui, "Lautsprecher", ("pcton", m.id), &mut m.speaker, &list, "Alle");
+    let more = if m.speaker.is_none() { " Läuft beides, bleibt nur Discord draußen." } else { "" };
+    toggle_row(ui, &mut m.skip_chat, "Discord und TeamSpeak weglassen", &format!("Sonst hören sich deine Freunde selbst.{more} Im Browser geht das nicht."));
 }
 
-fn pc_rows(ui: &mut Ui, m: &mut crate::model::MicCfg) {
+fn pc_rows(ui: &mut Ui, m: &mut crate::model::MicCfg, view: &View) {
     pc_volume(ui, m);
-    skip_chat_row(ui, m);
-    hint(ui, "Alles, was dein PC abspielt, geht mit ins virtuelle Mikrofon. Streamst du in Discord mit Ton, schalte ihn hier stumm, sonst hören Zuschauer es doppelt.");
+    source_rows(ui, m, view);
+    hint(ui, "Was deine Programme dort abspielen, geht mit ins virtuelle Mikrofon. Streamst du in Discord mit Ton, schalte ihn hier stumm, sonst hören Zuschauer es doppelt.");
 }
 
 fn default_sel(chain: &[FxSlot]) -> Sel {

@@ -14,6 +14,7 @@ pub mod remote;
 pub mod setup;
 pub mod setup_ui;
 pub mod sound;
+pub mod speaker;
 pub mod tray;
 pub mod update;
 pub mod vst;

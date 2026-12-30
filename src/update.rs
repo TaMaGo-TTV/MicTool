@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-/// Das Repo ist privat. Ohne Anmeldung ist es für GitHub nicht da, dann hilft nur `gh` (siehe dort).
+/// Das Repo ist öffentlich. Wäre es privat, gäbe es es ohne Anmeldung nicht, dann hilft nur `gh` (siehe dort).
 /// Wird es öffentlich, klappt es ohne Änderung für alle. Nie einen Zugangsschlüssel ins Programm einbauen!
 pub const REPO: &str = "TaMaGo-TTV/MicTool";
 const API: &str = "https://api.github.com/";
@@ -75,7 +75,7 @@ fn sha256(data: &[u8]) -> String {
 type Fetch<'a> = &'a dyn Fn(&str, Option<&Path>) -> Result<Vec<u8>, String>;
 
 const OFFLINE: &str = "GitHub ist nicht erreichbar. Bist du online?";
-const NOTHING: &str = "Nichts gefunden. Das MicTool-Repo ist privat, Updates gehen nur auf PCs mit GitHub-Anmeldung (gh) und Zugriff darauf.";
+const NOTHING: &str = "Bei GitHub war nichts zu finden. Versuch es später noch einmal.";
 
 /// Dateien gibt GitHub nur mit dieser Angabe heraus, sonst kommt ihre Beschreibung
 const RAW: [&str; 2] = ["-H", "Accept: application/octet-stream"];

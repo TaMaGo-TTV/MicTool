@@ -1,8 +1,10 @@
 //! Prüft die Quelle "PC-Ton" an echten Geräten, mit einem sehr leisen 15-kHz-Ton.
 //! Erst in einem anderen Fenster `pcton ton 20` starten, das spielt ihn wie ein fremdes Programm ab,
 //! dann `pcton`. Der PC-Ton bleibt dabei stumm, im virtuellen Mikrofon ist also nichts zu hören.
+//! `pcton ton 20 1` nimmt den Lautsprecher Nummer 1 statt des üblichen, `pcton geraete` misst danach jeden
+//! Lautsprecher einzeln und sucht Lücken in der Aufnahme.
 //! `pcton ohne <Prozess>` misst, was ankommt, wenn dieser Prozess samt Kindern fehlt.
-use mictool::{apps, devices, engine::{Engine, ST_RUN}, model::{Config, DevRef}, sound::{Clip, Cut}, vst::VstHost};
+use mictool::{apps, devices, engine::{Engine, ST_RUN, TEST_GRAB, TEST_LIVE}, model::{Config, DevRef}, sound::{Clip, Cut}, vst::VstHost};
 use std::{f32::consts::TAU, sync::{Arc, atomic::Ordering::Relaxed}, thread::sleep, time::{Duration, Instant}};
 use wasapi::*;
 
@@ -13,7 +15,10 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut devs = devices::scan();
     let clip = Arc::new(Clip::from_f32(&(0..96_000).map(|i| 0.001 * (TAU * HZ * (i / 2 % 48_000) as f32 / 48_000.0).sin()).collect::<Vec<_>>()));
-    let mon = devs.monitor_out(&None).expect("keine Abhöre").clone();
+    let mon = match args.get(2) {
+        Some(n) => devs.outputs[n.parse::<usize>().unwrap()].clone(),
+        None => devs.monitor_out(&None).expect("keine Abhöre").clone(),
+    };
     let mut cfg = Config { mics: vec![], monitor_out: Some(DevRef { id: mon.id, name: mon.name }), ..Default::default() };
     let mut e = Engine::new(Arc::new(VstHost::new(std::env::temp_dir(), Box::new(|_, _| {}))));
     let play = |e: &mut Engine, cfg: &Config, devs: &devices::DevList| {
@@ -30,6 +35,24 @@ fn main() {
             play(&mut e, &cfg, &devs);
             sleep(Duration::from_secs(args[1].parse().unwrap()));
             println!("Prüfton gespielt, Pegel {:.4}", e.monitor_info().unwrap_or_default().peak);
+        }
+        Some("geraete") => {
+            let id = cfg.add_pc();
+            cfg.mics[0].muted = true;
+            let sh = e.shared(id);
+            for (k, d) in devs.outputs.iter().enumerate() {
+                cfg.mics[0].speaker = Some(d.to_ref());
+                e.apply(&cfg, &devs);
+                sleep(Duration::from_millis(1200));
+                *sh.grab.lock().unwrap() = Vec::with_capacity(48_000 * 2);
+                sh.test.store(TEST_GRAB, Relaxed);
+                sleep(Duration::from_millis(2300));
+                sh.test.store(TEST_LIVE, Relaxed);
+                let x = std::mem::take(&mut *sh.grab.lock().unwrap());
+                let parts: Vec<f32> = x.chunks_exact(480).map(level).collect();
+                let (lo, hi) = parts.iter().fold((0f32, -200f32), |(a, b), v| (a.min(*v), b.max(*v)));
+                println!("{k} {:<46} {:.0} dB, je 10 ms {lo:.0} bis {hi:.0}, {} Samples, Last {:.2} %", d.name, level(&x), x.len(), sh.cpu.get() * 100.0);
+            }
         }
         Some("ohne") => {
             let x = record(args[1].parse().unwrap()).unwrap();

@@ -644,7 +644,15 @@ fn capture(dev: &str, raw: bool, pick: ChannelPick, stop: &AtomicBool, p: &mut P
 /// Nimmt auf, was alle Programme abspielen, außer MicTool und auf Wunsch dem Sprachchat.
 /// Windows lässt nur ein Programm weg. Das ist der Chat, denn MicTool versteckt seine Ausgaben selbst.
 /// Klappt das Verstecken nicht, muss MicTool es sein: Sonst liefe sein Ton im Kreis.
-fn pc_sound(skip_chat: bool, pick: ChannelPick, stop: &AtomicBool, p: &mut Processor) -> Result<(), WasapiError> {
+fn pc_sound(speaker: Option<&str>, skip_chat: bool, pick: ChannelPick, stop: &AtomicBool, p: &mut Processor) -> Result<(), WasapiError> {
+    if let Some(dev) = speaker {
+        p.sh.status.store(ST_RUN, Relaxed);
+        return crate::speaker::record(dev, skip_chat, stop, |f| pick_channel(f, pick), |b| {
+            let (t, n) = (Instant::now(), b.len());
+            p.run(b);
+            p.sh.cpu.set(p.sh.cpu.get() * 0.95 + t.elapsed().as_secs_f32() / (n as f32 / SR) * 0.05);
+        });
+    }
     let without = || Some(()).filter(|_| skip_chat && !REFUSED.load(Relaxed)).and_then(|_| crate::apps::voice_chat()).unwrap_or(std::process::id());
     let pid = without();
     let mut client = AudioClient::new_application_loopback_client(pid, false).join()?;
@@ -892,7 +900,12 @@ impl Engine {
                 sh.test.store(TEST_LIVE, Relaxed);
                 continue;
             }
-            let dev = if mic.is_pc() { Some(mic.device.id.clone()) } else { crate::devices::find(&devs.inputs, &mic.device).map(|d| d.id.clone()) };
+            let dev = if mic.is_pc() {
+                // Leer = alle Lautsprecher
+                mic.speaker.as_ref().map_or(Some(String::new()), |s| crate::devices::find(&devs.outputs, s).map(|d| d.id.clone()))
+            } else {
+                crate::devices::find(&devs.inputs, &mic.device).map(|d| d.id.clone())
+            };
             let Some(dev) = dev else {
                 sh.status.store(ST_WAIT, Relaxed);
                 *sh.error.lock().unwrap() = "Gerät nicht angeschlossen".into();
@@ -1013,7 +1026,7 @@ impl Engine {
                 let s2 = sh.clone();
                 let _worker = Worker::spawn("mikro", move |stop| {
                     rt_thread_setup();
-                    keep_open(&stop, &s2.status, &s2.error, || if pc { pc_sound(raw, ch, &stop, &mut proc) } else { capture(&dev, raw, ch, &stop, &mut proc) });
+                    keep_open(&stop, &s2.status, &s2.error, || if pc { pc_sound(Some(dev.as_str()).filter(|d| !d.is_empty()), raw, ch, &stop, &mut proc) } else { capture(&dev, raw, ch, &stop, &mut proc) });
                 });
                 self.strips.insert(
                     id,

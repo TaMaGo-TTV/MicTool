@@ -51,7 +51,7 @@ Meldet sich oben im Bild und mit einem Ton nur für dich, wenn ein laufendes Mik
 
 ## PC-Ton
 
-"PC-Ton hinzufügen" unten in der Mikro-Liste schickt alles, was der PC abspielt, zusätzlich ins virtuelle Mikrofon: Musik, Spiele, Videos. Er steht dann wie ein Mikro in der Liste, mit eigener Lautstärke, Stummschaltung und Effekten, und ist mono. Discord oder TeamSpeak bleiben draußen, sonst hörten sich die Freunde selbst. Läuft beides, gilt das nur für Discord. Im Browser geöffnete Chats lassen sich nicht weglassen. Was MicTool selbst abspielt, ist nie dabei. Braucht Windows 11.
+"PC-Ton hinzufügen" unten in der Mikro-Liste schickt alles, was der PC abspielt, zusätzlich ins virtuelle Mikrofon: Musik, Spiele, Videos. Er steht dann wie ein Mikro in der Liste, mit eigener Lautstärke, Stummschaltung und Effekten, und ist mono. Unter "Lautsprecher" lässt sich ein einzelnes Gerät wählen, dann kommt nur mit, was dort läuft. Discord und TeamSpeak bleiben draußen, sonst hörten sich die Freunde selbst. Laufen beide und steht der Lautsprecher auf "Alle", gilt das nur für Discord. Im Browser geöffnete Chats lassen sich nicht weglassen. Was MicTool selbst abspielt, ist nie dabei. Braucht Windows 11.
 
 ## Fernbedienung
 
@@ -109,6 +109,7 @@ android\bauen.ps1        # baut die Android-App neu, was sie braucht, steht oben
 | `setup.rs`, `setup_ui.rs` | Auto-Einrichtung: Auswertung und geführter Ablauf |
 | `engine.rs` | WASAPI-Threads, Mischer, Driftausgleich |
 | `hidden.rs` | Ausgabe, die in Mitschnitten des PC-Tons fehlt |
+| `speaker.rs` | PC-Ton von einem bestimmten Lautsprecher |
 | `cable.rs` | VB-CABLE installieren, benennen, zurücksetzen |
 | `core.rs` | Kern-Thread, Speichern, Geräteerkennung |
 | `echo.rs` | Echo-Unterdrückung |

@@ -580,6 +580,8 @@ pub struct MicCfg {
     pub mute_key: Hotkey,
     /// Nur beim PC-Ton: Discord und TeamSpeak weglassen, sonst hören sich die Freunde selbst
     pub skip_chat: bool,
+    /// Nur beim PC-Ton: von diesem Lautsprecher, None = von allen
+    pub speaker: Option<DevRef>,
 }
 
 /// Kennung der Quelle "PC-Ton": was aus den Lautsprechern kommt, wird wie ein Mikro behandelt
@@ -609,6 +611,7 @@ impl Default for MicCfg {
             talk_key: Hotkey::default(),
             mute_key: Hotkey::default(),
             skip_chat: true,
+            speaker: None,
         }
     }
 }
