@@ -3,8 +3,10 @@
 
 use std::path::{Path, PathBuf};
 
-/// Öffentliche Ablage nur für den Installer. Der Quellcode liegt woanders und bleibt privat.
-pub const REPO: &str = "TaMaGo-TTV/MicTool-Download";
+/// Das Repo ist privat. Ohne Anmeldung ist es für GitHub nicht da, dann hilft nur `gh` (siehe dort).
+/// Wird es öffentlich, klappt es ohne Änderung für alle. Nie einen Zugangsschlüssel ins Programm einbauen!
+pub const REPO: &str = "TaMaGo-TTV/MicTool";
+const API: &str = "https://api.github.com/";
 const SETUP: &str = "MicTool-Setup.exe";
 
 #[derive(Clone, PartialEq, Debug, Default)]
@@ -53,8 +55,9 @@ fn parse(json: &[u8], now: Version) -> Result<Option<Release>, String> {
 /// Adresse und Prüfsumme einer Datei aus einer Veröffentlichung
 fn asset(release: &serde_json::Value, name: &str) -> Result<(String, String), String> {
     let a = release["assets"].as_array().and_then(|l| l.iter().find(|a| a["name"] == name)).ok_or_else(|| format!("In der Veröffentlichung fehlt {name}."))?;
-    let (url, digest) = (a["browser_download_url"].as_str().unwrap_or(""), a["digest"].as_str().unwrap_or(""));
-    if !url.starts_with(&format!("https://github.com/{REPO}/releases/download/")) {
+    // Diese Adresse geht mit und ohne Anmeldung, die aus dem Browser nur ohne
+    let (url, digest) = (a["url"].as_str().unwrap_or(""), a["digest"].as_str().unwrap_or(""));
+    if !url.strip_prefix(&format!("{API}repos/{REPO}/releases/assets/")).is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit())) {
         return Err("Die Datei liegt an einer unerwarteten Adresse.".into());
     }
     let sha = digest.strip_prefix("sha256:").filter(|h| h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit())).ok_or("Zur Datei fehlt die Prüfsumme.")?;
@@ -71,20 +74,41 @@ fn sha256(data: &[u8]) -> String {
 /// Lädt eine Adresse, in den Speicher oder in eine Datei
 type Fetch<'a> = &'a dyn Fn(&str, Option<&Path>) -> Result<Vec<u8>, String>;
 
-fn curl(url: &str, to: Option<&Path>) -> Result<Vec<u8>, String> {
+const OFFLINE: &str = "GitHub ist nicht erreichbar. Bist du online?";
+const NOTHING: &str = "Nichts gefunden. Das MicTool-Repo ist privat, Updates gehen nur auf PCs mit GitHub-Anmeldung (gh) und Zugriff darauf.";
+
+/// Dateien gibt GitHub nur mit dieser Angabe heraus, sonst kommt ihre Beschreibung
+const RAW: [&str; 2] = ["-H", "Accept: application/octet-stream"];
+
+fn github(url: &str, to: Option<&Path>) -> Result<Vec<u8>, String> {
     let mut c = crate::cable::tool("curl.exe");
     c.args(["-fsSL", "--proto", "=https", "--proto-redir", "=https", "--connect-timeout", "15"]);
     match to {
-        Some(p) => c.args(["--max-time", "900", "--max-filesize", "200000000", "-o"]).arg(p),
+        Some(p) => c.args(RAW).args(["--max-time", "900", "--max-filesize", "200000000", "-o"]).arg(p),
         None => c.args(["--max-time", "30"]),
     };
     let o = c.arg(url).output().map_err(|e| e.to_string())?;
     match o.status.code() {
         Some(0) => Ok(o.stdout),
-        // 404: Ablage gibt es (noch) nicht, oder sie ist leer
-        Some(22) => Err("Es ist noch keine Version zum Herunterladen veröffentlicht.".into()),
-        _ => Err("GitHub ist nicht erreichbar. Bist du online?".into()),
+        // 404: für Unangemeldete gibt es das private Repo nicht
+        Some(22) => gh(url, to),
+        _ => Err(OFFLINE.into()),
     }
+}
+
+/// Dasselbe über das GitHub-Werkzeug, in dem der Nutzer angemeldet ist. MicTool sieht den Schlüssel dabei nie.
+fn gh(url: &str, to: Option<&Path>) -> Result<Vec<u8>, String> {
+    use std::os::windows::process::CommandExt;
+    // Fester Ort statt Suchpfad, damit sich kein fremdes gh.exe dazwischenschiebt
+    let exe = std::env::var_os("ProgramFiles").map(|p| PathBuf::from(p).join("GitHub CLI\\gh.exe")).filter(|p| p.is_file()).ok_or(NOTHING)?;
+    let mut c = std::process::Command::new(exe);
+    c.creation_flags(0x0800_0000).env("GH_PROMPT_DISABLED", "1").env("GH_NO_UPDATE_NOTIFIER", "1").env_remove("GH_HOST");
+    c.args(["api", "--hostname", "github.com"]);
+    if let Some(p) = to {
+        c.args(RAW).stdout(std::fs::File::create(p).map_err(|e| e.to_string())?);
+    }
+    let o = c.arg(url.strip_prefix(API).ok_or(NOTHING)?).stdin(std::process::Stdio::null()).output().map_err(|e| e.to_string())?;
+    if o.status.success() { Ok(o.stdout) } else { Err(NOTHING.into()) }
 }
 
 fn folder(dir: &Path) -> PathBuf {
@@ -101,7 +125,7 @@ fn ready(dir: &Path, now: Version) -> Option<(String, String, bool)> {
 
 fn check_with(dir: &Path, now: Version, fetch: Fetch, set: &dyn Fn(State)) -> Result<State, String> {
     set(State::Checking);
-    let api = format!("https://api.github.com/repos/{REPO}/releases/latest");
+    let api = format!("{API}repos/{REPO}/releases/latest");
     let Some(r) = parse(&fetch(&api, None)?, now)? else {
         return Ok(State::Current);
     };
@@ -133,7 +157,7 @@ fn load(fetch: Fetch, url: &str, sha: &str, to: &Path) -> Result<(), String> {
 fn ai_with(dir: &Path, fetch: Fetch, set: &dyn Fn(State)) -> Result<State, String> {
     use crate::deep;
     set(State::Checking);
-    let list = fetch(&format!("https://api.github.com/repos/{REPO}/releases?per_page=50"), None)?;
+    let list = fetch(&format!("{API}repos/{REPO}/releases?per_page=50"), None)?;
     let list: serde_json::Value = serde_json::from_slice(&list).map_err(|_| "Die Antwort von GitHub ist unverständlich.")?;
     let name = format!("MicTool-KI-{}.zip", deep::ABI);
     let found = list.as_array().into_iter().flatten().find_map(|r| asset(r, &name).ok());
@@ -158,12 +182,12 @@ fn ai_with(dir: &Path, fetch: Fetch, set: &dyn Fn(State)) -> Result<State, Strin
 }
 
 pub fn get_ai(dir: &Path, set: impl Fn(State)) {
-    let r = ai_with(dir, &curl, &set);
+    let r = ai_with(dir, &github, &set);
     set(r.unwrap_or_else(State::Failed));
 }
 
 pub fn check(dir: &Path, set: impl Fn(State)) {
-    let r = check_with(dir, current(), &curl, &set);
+    let r = check_with(dir, current(), &github, &set);
     set(r.unwrap_or_else(State::Failed));
 }
 
@@ -218,7 +242,7 @@ mod tests {
     use super::*;
 
     fn answer(tag: &str, url: &str, sha: &str) -> String {
-        format!(r#"{{"tag_name":"{tag}","assets":[{{"name":"anderes.zip"}},{{"name":"MicTool-Setup.exe","browser_download_url":"{url}","digest":"sha256:{sha}"}}]}}"#)
+        format!(r#"{{"tag_name":"{tag}","assets":[{{"name":"anderes.zip"}},{{"name":"MicTool-Setup.exe","url":"{url}","digest":"sha256:{sha}"}}]}}"#)
     }
 
     #[test]
@@ -226,11 +250,12 @@ mod tests {
         assert_eq!(version("v1.10.2"), Some([1, 10, 2]));
         assert!(version("1.10.0") > version("1.9.9"));
         assert!(version("1.2").is_none() && version("1.2.3.4").is_none() && version("neu").is_none());
-        let good = format!("https://github.com/{REPO}/releases/download/v2.0.0/MicTool-Setup.exe");
+        let good = format!("{API}repos/{REPO}/releases/assets/123");
         let sha = "a".repeat(64);
         assert_eq!(parse(answer("v1.2.0", &good, &sha).as_bytes(), [1, 2, 0]), Ok(None));
         assert_eq!(parse(answer("v2.0.0", &good, &sha).as_bytes(), [1, 2, 0]).unwrap().unwrap().version, "2.0.0");
         assert!(parse(answer("v2.0.0", "https://example.com/x.exe", &sha).as_bytes(), [1, 2, 0]).is_err());
+        assert!(parse(answer("v2.0.0", &format!("{good}/../x"), &sha).as_bytes(), [1, 2, 0]).is_err());
         assert!(parse(answer("v2.0.0", &good, "kurz").as_bytes(), [1, 2, 0]).is_err());
         assert!(parse(b"<html>", [1, 2, 0]).is_err());
     }
@@ -240,7 +265,7 @@ mod tests {
         assert_eq!(sha256(b"abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
         let dir = std::env::temp_dir().join(format!("mictool-upd-{}", std::process::id()));
         let now = [1, 0, 0];
-        let url = format!("https://github.com/{REPO}/releases/download/v1.0.1/MicTool-Setup.exe");
+        let url = format!("{API}repos/{REPO}/releases/assets/123");
         let loads = std::cell::Cell::new(0);
         let fetch = |body: &'static [u8]| {
             let (url, loads) = (url.clone(), &loads);
@@ -272,7 +297,7 @@ mod tests {
         let zip = dir.join("p.zip");
         assert!(crate::cable::tool("tar.exe").args(["-a", "-cf"]).arg(&zip).arg("-C").arg(dir.join("quelle")).arg(crate::deep::DLL).status().unwrap().success());
         let zip = std::fs::read(zip).unwrap();
-        let url = format!("https://github.com/{REPO}/releases/download/v1/MicTool-KI-1.zip");
+        let url = format!("{API}repos/{REPO}/releases/assets/123");
         let old = answer("v1.0.0", &url, &sha256(&zip)).replace(SETUP, "MicTool-KI-1.zip");
         let list = format!("[{},{old}]", answer("v2.0.0", &url, &"b".repeat(64)));
         let fetch = |_: &str, to: Option<&Path>| match to {
@@ -283,5 +308,15 @@ mod tests {
         assert_eq!(std::fs::read(crate::deep::folder(&dir).join(crate::deep::DLL)).unwrap(), b"dll");
         assert!(!dir.join("ki-neu").exists());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Braucht Internet und in gh ein Konto mit Zugriff: `cargo test --release live -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn live_private_repo() {
+        let dir = std::env::temp_dir().join(format!("mictool-live-{}", std::process::id()));
+        println!("Update: {:?}", check_with(&dir, [0, 0, 1], &github, &|s| println!("  {s:?}")));
+        println!("KI: {:?}", ai_with(&dir, &github, &|s| println!("  {s:?}")));
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

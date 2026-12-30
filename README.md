@@ -66,9 +66,9 @@ Einstellungen liegen in `%APPDATA%\MicTool\config.json`. Für einen portablen Be
 
 ## Updates
 
-MicTool lädt neue Versionen im Hintergrund, prüft die Prüfsumme und spielt sie beim nächsten Start ein, nie mittendrin. Abschalten geht in den Einstellungen. Quelle ist die öffentliche Ablage [MicTool-Download](https://github.com/TaMaGo-TTV/MicTool-Download), in der nur der Installer und das KI-Paket liegen. So bleibt der Quellcode privat, und zum Herunterladen braucht niemand ein GitHub-Konto.
+MicTool lädt neue Versionen im Hintergrund, prüft die Prüfsumme und spielt sie beim nächsten Start ein, nie mittendrin. Abschalten geht in den Einstellungen. Quelle sind die Veröffentlichungen in diesem Repo. Weil es privat ist, geht das nur auf PCs, auf denen das GitHub-Werkzeug [gh](https://cli.github.com) installiert und mit einem berechtigten Konto angemeldet ist (`gh auth login`). MicTool ruft nur `gh` auf und bekommt den Zugangsschlüssel nie zu sehen. Alle anderen bekommen `MicTool-Setup.exe` von Hand. Wird das Repo öffentlich, klappt es ohne Änderung bei allen.
 
-**Neue Version veröffentlichen:** In MicTool-Download eine Veröffentlichung mit dem Tag `v1.2.3` anlegen und `MicTool-Setup.exe` anhängen. `MicTool-KI-1.zip` muss nur einmal in irgendeiner Veröffentlichung liegen.
+**Neue Version veröffentlichen:** Veröffentlichung mit dem Tag `v1.2.3` anlegen und `MicTool-Setup.exe` anhängen. `MicTool-KI-1.zip` muss nur einmal in irgendeiner Veröffentlichung liegen.
 
 ## Entwickeln
 
