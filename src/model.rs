@@ -653,6 +653,70 @@ pub struct ActiveRule {
     pub saved: Vec<(u32, Vec<FxSlot>)>,
 }
 
+/// Wann ein Teil der Stumm-Anzeige zu sehen ist
+#[derive(Clone, Copy, PartialEq, Debug, Default, Serialize, Deserialize)]
+pub enum OverlayWhen {
+    #[default]
+    Muted,
+    /// Nur kurz beim Umschalten
+    Change,
+    Always,
+}
+
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OverlayPart {
+    pub on: bool,
+    pub when: OverlayWhen,
+    /// Größe bzw. Dicke in Prozent
+    pub size: f32,
+    /// Länge der Leiste in Prozent der Bildschirmbreite
+    pub len: f32,
+    /// Lage in Prozent, siehe `overlay::place`
+    pub x: f32,
+    pub y: f32,
+    /// Windows-Name des Bildschirms, leer = Hauptbildschirm
+    pub screen: String,
+}
+
+impl Default for OverlayPart {
+    fn default() -> Self {
+        OverlayPart { on: false, when: OverlayWhen::Muted, size: 100.0, len: 100.0, x: 99.0, y: 2.0, screen: String::new() }
+    }
+}
+
+/// Stumm-Anzeige über allen Fenstern
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OverlayCfg {
+    pub on: bool,
+    pub key: Hotkey,
+    /// Schild, Symbol, Leiste
+    pub parts: [OverlayPart; 3],
+    pub alpha: f32,
+    /// Dauer beim Umschalten in Sekunden
+    pub secs: f32,
+    /// Warnen, wenn man stumm redet
+    pub warn: bool,
+    /// In Aufnahmen und Streams unsichtbar
+    pub hide_capture: bool,
+}
+
+impl Default for OverlayCfg {
+    fn default() -> Self {
+        let part = OverlayPart::default;
+        OverlayCfg {
+            on: false,
+            key: Hotkey::default(),
+            parts: [OverlayPart { on: true, ..part() }, OverlayPart { y: 8.0, ..part() }, OverlayPart { x: 50.0, y: 0.0, ..part() }],
+            alpha: 95.0,
+            secs: 1.5,
+            warn: true,
+            hide_capture: false,
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 #[serde(default)]
 pub struct Config {
@@ -669,6 +733,7 @@ pub struct Config {
     pub mute_all_key: Hotkey,
     pub stop_sounds_key: Hotkey,
     pub mute_beep: bool,
+    pub overlay: OverlayCfg,
     pub chain_presets: Vec<ChainPreset>,
     pub rules: Vec<AppRule>,
     pub rule: Option<ActiveRule>,
@@ -695,6 +760,7 @@ impl Default for Config {
             mute_all_key: Hotkey::default(),
             stop_sounds_key: Hotkey::default(),
             mute_beep: true,
+            overlay: OverlayCfg::default(),
             chain_presets: vec![],
             rules: vec![],
             rule: None,
@@ -846,6 +912,12 @@ impl Config {
         *self = new;
     }
 
+    /// Kommt von keinem aktiven Mikro etwas durch?
+    pub fn all_muted(&self) -> bool {
+        let mut on = self.mics.iter().filter(|m| m.enabled).peekable();
+        self.mute_all || (on.peek().is_some() && on.all(|m| m.muted))
+    }
+
     pub fn sanitize(&mut self) {
         let mut max = 0;
         for m in &mut self.mics {
@@ -873,6 +945,15 @@ impl Config {
         self.sounds_out_db = finite(self.sounds_out_db, -6.0).clamp(-40.0, 12.0);
         self.sounds_mon_db = finite(self.sounds_mon_db, -12.0).clamp(-40.0, 12.0);
         self.duck_db = finite(self.duck_db, 0.0).clamp(-40.0, 0.0);
+        let o = &mut self.overlay;
+        o.alpha = finite(o.alpha, 95.0).clamp(20.0, 100.0);
+        o.secs = finite(o.secs, 1.5).clamp(0.5, 10.0);
+        for p in &mut o.parts {
+            p.size = finite(p.size, 100.0).clamp(50.0, 300.0);
+            p.len = finite(p.len, 100.0).clamp(5.0, 100.0);
+            p.x = finite(p.x, 99.0).clamp(0.0, 100.0);
+            p.y = finite(p.y, 2.0).clamp(0.0, 100.0);
+        }
         self.safety_ms = finite(self.safety_ms, 10.0).clamp(0.0, 80.0);
         self.next_id = self.next_id.max(max + 1);
     }
@@ -918,6 +999,23 @@ mod tests {
         ids.sort();
         ids.dedup();
         assert_eq!(ids.len(), 6);
+    }
+
+    #[test]
+    fn all_muted_needs_every_active_mic() {
+        let mut c = Config::default();
+        assert!(!c.all_muted(), "ohne Mikro ist nichts stumm");
+        c.mics = vec![MicCfg { enabled: true, muted: true, ..Default::default() }, MicCfg::default()];
+        c.mics[1].enabled = false;
+        assert!(c.all_muted());
+        c.mics[1].enabled = true;
+        assert!(!c.all_muted());
+        c.mute_all = true;
+        assert!(c.all_muted());
+        c.overlay.parts[0].x = f32::NAN;
+        c.overlay.parts[1].size = 9e9;
+        c.sanitize();
+        assert_eq!((c.overlay.parts[0].x, c.overlay.parts[1].size), (99.0, 300.0));
     }
 
     #[test]

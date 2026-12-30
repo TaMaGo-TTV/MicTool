@@ -33,6 +33,7 @@ pub mod ic {
     pub const MORE: &str = "\u{E712}";
     pub const REC: &str = "\u{E7C8}";
     pub const MUSIC: &str = "\u{E8D6}";
+    pub const SCREEN: &str = "\u{E7F4}";
     pub const X: &str = "\u{E711}";
     pub const WARN: &str = "\u{E7BA}";
     pub const GRIP: &str = "\u{E76F}";
@@ -179,6 +180,12 @@ pub fn chip(ui: &mut Ui, text: &str, on: bool) -> Response {
 
 pub fn hint(ui: &mut Ui, text: &str) {
     ui.label(RichText::new(text).small().color(DIM));
+}
+
+/// Beschriftung, so breit wie die von `param`
+pub fn row_label(ui: &mut Ui, text: &str) {
+    let (r, _) = ui.allocate_exact_size(vec2(150.0, 28.0), Sense::hover());
+    ui.painter().text(r.left_center(), Align2::LEFT_CENTER, text, FontId::proportional(14.0), TEXT);
 }
 
 pub fn section(ui: &mut Ui, text: &str) {

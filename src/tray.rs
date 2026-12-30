@@ -80,6 +80,7 @@ fn menu(cfg: &Config) -> Menu {
     let _ = m.append(&MenuItem::with_id("open", "MicTool öffnen", true, None));
     let _ = m.append(&sep());
     let _ = m.append(&CheckMenuItem::with_id("mute_all", "Alle Mikros stumm", true, cfg.mute_all, None));
+    let _ = m.append(&CheckMenuItem::with_id("overlay", "Stumm-Anzeige", true, cfg.overlay.on, None));
     for mic in cfg.mics.iter().filter(|m| m.enabled) {
         let id = mic.id;
         let s = Submenu::new(short_name(&mic.device.name), true);
@@ -108,6 +109,7 @@ fn on_menu(core: &Core, ui: &UiSender, id: &str) {
         ("open", _) => ui(UiCmd::Full),
         ("quit", _) => ui(UiCmd::Quit),
         ("mute_all", _) => core.toggle_mute_all(),
+        ("overlay", _) => core.edit(|c| c.overlay.on ^= true),
         ("stop", _) => core.send(Cmd::StopSound(None)),
         ("mute", Some(m)) => core.toggle_mute(m),
         (_, Some(m)) => core.edit(|c| {
@@ -183,8 +185,7 @@ pub fn spawn(core: Arc<Core>, ui: UiSender) {
                     if menu_key(&cfg) != menu_key(&last) {
                         tray.set_menu(Some(Box::new(menu(&cfg))));
                     }
-                    let active = cfg.mics.iter().filter(|m| m.enabled);
-                    let now = cfg.mute_all || (active.clone().count() > 0 && active.clone().all(|m| m.muted));
+                    let now = cfg.all_muted();
                     if now != muted {
                         muted = now;
                         let _ = tray.set_icon(icon(muted));
@@ -207,7 +208,7 @@ fn menu_key(c: &Config) -> impl PartialEq + use<> {
         .map(|m| (m.id, m.enabled, m.muted, m.monitor, m.chain_on, m.device.name.clone()))
         .collect();
     let names: Vec<_> = c.chain_presets.iter().map(|p| p.name.clone()).collect();
-    (mics, names, c.mute_all, c.sounds.is_empty())
+    (mics, names, c.mute_all, c.overlay.on, c.sounds.is_empty())
 }
 
 #[cfg(test)]

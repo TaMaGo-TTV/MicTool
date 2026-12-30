@@ -86,6 +86,8 @@ pub struct StripShared {
     pub in_peak: AtomicF32,
     pub out_peak: AtomicF32,
     pub muted: AtomicBool,
+    /// Was trotz Stummschaltung hereinkommt, nach den Effekten: für "Du bist stumm!"
+    pub muted_peak: AtomicF32,
     /// Push-to-Talk / Push-to-Mute sperrt gerade
     pub talk_blocked: AtomicBool,
     pub chain_on: AtomicBool,
@@ -281,6 +283,9 @@ impl Processor {
         let held = self.hold > 0;
         if !playing && test != TEST_GRAB {
             self.hold = self.hold.saturating_sub(buf.len());
+        }
+        if sh.muted.load(Relaxed) {
+            sh.muted_peak.raise(peak(buf));
         }
         let blocked = sh.muted.load(Relaxed) || sh.talk_blocked.load(Relaxed) || held;
         let target = if blocked { 0.0 } else { 1.0 };
@@ -1130,12 +1135,14 @@ mod tests {
         feed(&mut p, &x);
         assert!((rms_db(&drain(&mut main)[24_000..]) - rms_db(&x)).abs() < 0.1);
         assert!(rms_db(&drain(&mut mon)) < -100.0);
+        assert_eq!(sh.muted_peak.take(), 0.0);
         // Stumm: nichts zum Ausgang, aber die Abhöre läuft weiter
         sh.muted.store(true, Relaxed);
         sh.monitor.store(true, Relaxed);
         feed(&mut p, &x);
         assert_eq!(rms_db(&drain(&mut main)[24_000..]), -120.0);
         assert!((rms_db(&drain(&mut mon)) - rms_db(&x)).abs() < 0.1);
+        assert!((sh.muted_peak.take() - 0.5).abs() < 0.01, "für die Warnung beim Reden");
     }
 
     #[test]

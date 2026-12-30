@@ -8,6 +8,7 @@ pub mod echo;
 pub mod engine;
 pub mod hotkeys;
 pub mod model;
+pub mod overlay;
 pub mod setup;
 pub mod setup_ui;
 pub mod sound;

@@ -8,6 +8,7 @@ use crate::hotkeys::{self, Capture};
 use crate::model::*;
 use crate::setup_ui::{End, Wizard};
 use crate::tray::UiCmd;
+use crate::overlay;
 use crate::update;
 use crate::widgets::*;
 use crossbeam_channel::Receiver;
@@ -24,6 +25,7 @@ use std::time::{Duration, Instant};
 enum Page {
     Mic(u32),
     Sounds,
+    Overlay,
     Settings,
 }
 
@@ -53,6 +55,8 @@ pub struct App {
     /// Programme mit Fenster, für die Auswahl bei den Profilen
     apps: (Option<Instant>, Vec<String>),
     get_ai: bool,
+    /// Stumm-Anzeige gerade mit der Maus verschiebbar
+    moving: bool,
     speakers: f32,
     shot: Option<(std::path::PathBuf, u32)>,
 }
@@ -122,6 +126,7 @@ pub fn run(core: Arc<Core>, rx: Receiver<UiCmd>, cmd: UiCmd, on_ctx: impl FnOnce
     core.ui_open.store(false, Relaxed);
     core.capturing_key.store(false, Relaxed);
     core.busy.store(false, Relaxed);
+    overlay::set_mode(&core, overlay::NORMAL);
     // Testschleifen nie unbemerkt weiterlaufen lassen
     for s in core.strips.lock().unwrap().values() {
         s.tap_on.store(false, Relaxed);
@@ -195,6 +200,10 @@ impl eframe::App for App {
         }
 
         core.busy.store(self.wizard.is_some(), Relaxed);
+        let here = !self.flyout && self.page == Page::Overlay;
+        self.moving &= here;
+        // Vorschau nur, solange man auf dieser Seite ist und nicht nebenbei spielt
+        overlay::set_mode(&core, if self.moving { overlay::MOVE } else if here && ui.input(|i| i.focused) { overlay::PREVIEW } else { overlay::NORMAL });
         let mut cfg = core.cfg.lock().unwrap();
         let before = cfg.clone();
         if self.flyout {
@@ -239,6 +248,7 @@ impl App {
             wizard: None,
             apps: (None, vec![]),
             get_ai: false,
+            moving: false,
             speakers: 0.0,
             shot: std::env::var_os("MICTOOL_SHOT").map(|p| (p.into(), 0)),
         };
@@ -248,6 +258,7 @@ impl App {
         // Nur für automatische Bildschirmfotos: "sounds", "settings", "setup", "result", "output", "input"
         match std::env::var("MICTOOL_PAGE").as_deref() {
             Ok("sounds") => app.page = Page::Sounds,
+            Ok("overlay") => app.page = Page::Overlay,
             Ok("settings" | "settings2") => app.page = Page::Settings,
             Ok(p @ ("setup" | "result")) => {
                 if let Page::Mic(id) = app.page {
@@ -319,6 +330,7 @@ impl App {
                 None => self.page = cfg.mics.first().map_or(Page::Settings, |m| Page::Mic(m.id)),
             },
             Page::Sounds => self.sounds_page(ui, cfg, view),
+            Page::Overlay => self.overlay_page(ui, cfg),
             Page::Settings => self.settings_page(ui, cfg, view),
         });
     }
@@ -376,7 +388,7 @@ impl App {
                 self.core.send(Cmd::Beep(!cfg.mute_all));
             }
             ui.add_space(4.0);
-            for (p, sym, t) in [(Page::Settings, ic::GEAR, "Einstellungen"), (Page::Sounds, ic::MUSIC, "Soundboard")] {
+            for (p, sym, t) in [(Page::Settings, ic::GEAR, "Einstellungen"), (Page::Overlay, ic::SCREEN, "Stumm-Anzeige"), (Page::Sounds, ic::MUSIC, "Soundboard")] {
                 let on = self.page == p;
                 let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 38.0), Sense::click());
                 resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, t));
@@ -1089,6 +1101,69 @@ impl App {
     }
 
     // ------------------------------------------------------------ Einstellungen
+
+    fn overlay_page(&mut self, ui: &mut Ui, cfg: &mut Config) {
+        let o = &mut cfg.overlay;
+        ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            ui.heading("Stumm-Anzeige");
+            hint(ui, "Zeigt über allen Fenstern, dass dein Mikro stumm ist. Klicks gehen einfach hindurch.");
+            ui.add_space(6.0);
+            toggle_row(ui, &mut o.on, "Anzeige einschalten", "Geht auch mit Rechtsklick auf das Symbol im Infobereich.");
+            self.key_row(ui, "Taste an/aus", &mut o.key, ("anzeige", 0));
+            if !o.on {
+                self.moving = false;
+                return;
+            }
+            ui.horizontal(|ui| {
+                if accent_button(ui, if self.moving { "Fertig" } else { "Frei verschieben" }).clicked() {
+                    self.moving ^= true;
+                }
+                hint(ui, if self.moving { "Zieh die umrahmten Anzeigen mit der Maus, auch auf einen anderen Bildschirm." } else { "Solange diese Seite offen ist, siehst du eine Vorschau." });
+            });
+            const PARTS: [(&str, &str); 3] = [("Schild", "Symbol mit Text"), ("Symbol", "Nur ein kleiner Kreis mit Mikrofon"), ("Leiste", "Ein farbiger Streifen, zum Beispiel ganz oben")];
+            for (k, p) in o.parts.iter_mut().enumerate() {
+                ui.push_id(("teil", k), |ui| {
+                    ui.add_space(8.0);
+                    toggle_row(ui, &mut p.on, PARTS[k].0, PARTS[k].1);
+                    if !p.on {
+                        return;
+                    }
+                    ui.horizontal(|ui| {
+                        row_label(ui, "Sichtbar");
+                        for (w, t) in [(OverlayWhen::Muted, "Solange stumm"), (OverlayWhen::Change, "Kurz beim Umschalten"), (OverlayWhen::Always, "Immer")] {
+                            if chip(ui, t, p.when == w).clicked() {
+                                p.when = w;
+                            }
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        row_label(ui, "Lage");
+                        let bar = k == overlay::BAR;
+                        let (l, r, top, low) = if bar { (0.0, 100.0, 0.0, 100.0) } else { (1.0, 99.0, 2.0, 94.0) };
+                        let all = [("Oben links", l, top), ("Oben Mitte", 50.0, top), ("Oben rechts", r, top), ("Unten links", l, low), ("Unten Mitte", 50.0, low), ("Unten rechts", r, low)];
+                        let full = bar && p.len > 99.9;
+                        for (t, x, y) in all.into_iter().filter(|a| !full || a.1 == 50.0) {
+                            let t = if full { t.split(' ').next().unwrap() } else { t };
+                            if chip(ui, t, (full || (p.x - x).abs() < 0.05) && (p.y - y).abs() < 0.05).clicked() {
+                                (p.x, p.y) = (x, y);
+                            }
+                        }
+                    });
+                    let pct = |name, min, max, default| ParamSpec { name, unit: "%", min, max, default, log: false };
+                    param(ui, &pct(if k == overlay::BAR { "Dicke" } else { "Größe" }, 50.0, 300.0, 100.0), &mut p.size);
+                    if k == overlay::BAR {
+                        param(ui, &pct("Länge", 5.0, 100.0, 100.0), &mut p.len);
+                    }
+                });
+            }
+            section(ui, "Für alle");
+            param(ui, &ParamSpec { name: "Deckkraft", unit: "%", min: 20.0, max: 100.0, default: 95.0, log: false }, &mut o.alpha);
+            param(ui, &ParamSpec { name: "Dauer beim Umschalten", unit: "s", min: 0.5, max: 10.0, default: 1.5, log: false }, &mut o.secs);
+            toggle_row(ui, &mut o.warn, "Warnen, wenn du stumm redest", "Die Anzeige wird orange, im Schild steht \"Du bist stumm!\".");
+            toggle_row(ui, &mut o.hide_capture, "In Aufnahmen und Streams verstecken", "Nur du siehst die Anzeige, OBS und Bildschirmfotos nicht.");
+            hint(ui, "In Spielen klappt es im Fenster und im randlosen Vollbild. Im exklusiven Vollbild kann das Spiel die Anzeige verdecken.");
+        });
+    }
 
     fn settings_page(&mut self, ui: &mut Ui, cfg: &mut Config, view: &View) {
         let mut area = ScrollArea::vertical().auto_shrink(false);

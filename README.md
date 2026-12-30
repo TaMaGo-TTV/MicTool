@@ -35,6 +35,12 @@ Neutral, Bass, Warm, Klar, V-Shape, Radio, Podcast, Luftig oder Kräftig: ein Kl
 
 **KI-Rauschunterdrückung:** DeepFilterNet 3, gründlicher als RNNoise, dafür 40 ms Verzögerung. Das Paket ist größer als MicTool selbst und wird erst über den Knopf im Effekt geladen.
 
+## Stumm-Anzeige
+
+Zeigt über allen Fenstern, dass das Mikro stumm ist: als Schild, Symbol oder Leiste, auch mehrere zugleich. Jede Form ist einzeln schaltbar und hat eigene Größe und Lage. Sichtbar ist sie solange stumm, nur kurz beim Umschalten oder immer. Mit "Frei verschieben" lässt sie sich mit der Maus an jede Stelle ziehen, auch auf einen anderen Bildschirm. Wer stumm redet, wird in Orange gewarnt. An und aus geht auch per Taste oder im Menü des Infobereichs.
+
+Klicks gehen hindurch, für Streams lässt sie sich verstecken. Im exklusiven Vollbild kann ein Spiel sie verdecken, im randlosen nicht.
+
 ## Profile je Programm
 
 Unter Einstellungen einem Programm ein Klangprofil oder Preset zuordnen. Es gilt, solange das Programm läuft, danach kommt der normale Klang zurück. Laufen mehrere, zählt das oberste.
@@ -82,6 +88,7 @@ installer\bauen-ki.ps1   # baut das KI-Paket, nur nach Änderungen im Ordner ki
 | `core.rs` | Kern-Thread, Speichern, Geräteerkennung |
 | `echo.rs`, `deep.rs`, `ki/` | Echo-Unterdrückung, Anbindung des KI-Pakets, das Paket selbst |
 | `apps.rs`, `update.rs` | Laufende Programme erkennen, Updates und KI-Paket laden |
+| `overlay.rs` | Stumm-Anzeige über allen Fenstern |
 | `vst.rs` | VST2-Host |
 | `hotkeys.rs`, `tray.rs` | Globale Tasten, Infobereich |
 | `ui.rs`, `widgets.rs` | Oberfläche (egui) |

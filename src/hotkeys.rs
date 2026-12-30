@@ -21,6 +21,7 @@ enum Action {
     Mute(u32),
     Sound(u32),
     StopSounds,
+    Overlay,
 }
 
 struct Bindings {
@@ -29,7 +30,7 @@ struct Bindings {
 }
 
 fn collect(cfg: &Config) -> Bindings {
-    let mut press = vec![(cfg.mute_all_key.clone(), Action::MuteAll), (cfg.stop_sounds_key.clone(), Action::StopSounds)];
+    let mut press = vec![(cfg.mute_all_key.clone(), Action::MuteAll), (cfg.stop_sounds_key.clone(), Action::StopSounds), (cfg.overlay.key.clone(), Action::Overlay)];
     press.extend(cfg.mics.iter().map(|m| (m.mute_key.clone(), Action::Mute(m.id))));
     press.extend(cfg.sounds.iter().map(|s| (s.key.clone(), Action::Sound(s.id))));
     Bindings {
@@ -79,6 +80,7 @@ fn run(core: Arc<Core>) {
                     Action::MuteAll => core.toggle_mute_all(),
                     Action::Mute(id) => core.toggle_mute(id),
                     Action::StopSounds => core.send(Cmd::StopSound(None)),
+                    Action::Overlay => core.edit(|c| c.overlay.on ^= true),
                     Action::Sound(id) => core.send(Cmd::Play(id)),
                 }
             }

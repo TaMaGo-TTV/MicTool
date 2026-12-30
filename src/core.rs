@@ -11,7 +11,7 @@ use crate::vst::VstHost;
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, unbounded};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -61,7 +61,9 @@ pub struct Core {
     pub update: Mutex<update::State>,
     /// Stand des KI-Pakets
     pub ai: Mutex<update::State>,
-    on_change: Mutex<Option<Box<dyn Fn() + Send>>>,
+    /// Siehe `overlay::NORMAL` und Nachbarn
+    pub overlay_mode: AtomicU8,
+    on_change: Mutex<Vec<Box<dyn Fn() + Send>>>,
 }
 
 pub fn default_dir() -> PathBuf {
@@ -158,7 +160,8 @@ impl Core {
             ai: Default::default(),
             dir,
             job: Default::default(),
-            on_change: Mutex::new(None),
+            overlay_mode: AtomicU8::new(0),
+            on_change: Default::default(),
         });
         let c = core.clone();
         std::thread::Builder::new().name("kern".into()).spawn(move || Worker::new(c).run(rx)).unwrap();
@@ -179,7 +182,7 @@ impl Core {
     }
 
     pub fn on_change(&self, f: impl Fn() + Send + 'static) {
-        *self.on_change.lock().unwrap() = Some(Box::new(f));
+        self.on_change.lock().unwrap().push(Box::new(f));
     }
 
     pub fn send(&self, c: Cmd) {
@@ -376,7 +379,7 @@ impl Worker {
                 self.cables();
             }
             if sync {
-                if let Some(f) = &*self.core.on_change.lock().unwrap() {
+                for f in &*self.core.on_change.lock().unwrap() {
                     f();
                 }
             }
