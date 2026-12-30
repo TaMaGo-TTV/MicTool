@@ -67,7 +67,27 @@ pub struct App {
     copied: Option<(String, Instant)>,
     speakers: f32,
     shot: Option<(std::path::PathBuf, u32)>,
+    /// Beim Mikrofon: einzelner Effekt statt Überblick
+    detail: bool,
+    /// Bereich der Einstellungen
+    area: usize,
+    /// Das M in Gold und, solange alles stumm ist, in Rot
+    logo: Option<[egui::TextureHandle; 2]>,
 }
+
+/// Bereiche der Einstellungen
+const AREAS: [(&str, &str); 6] = [
+    (ic::SPEAKER, "Audiogeräte"),
+    (ic::KEYS, "Tasten"),
+    (ic::SHIELD, "Mikro-Wächter"),
+    (ic::APPS, "Profile je Programm"),
+    (ic::POWER, "Start und Sicherung"),
+    (ic::LOAD, "Updates"),
+];
+const RAIL: f32 = 56.0;
+const FOOT: f32 = 56.0;
+/// Höhe einer Effektzeile, danach richtet sich auch das Umsortieren
+const ROW: f32 = 36.0;
 
 const FLY_W: f32 = 360.0;
 const FLY_H: f32 = 520.0;
@@ -99,6 +119,13 @@ impl Drop for App {
     }
 }
 
+/// Nur für automatische Bildschirmfotos: MICTOOL_SIZE=900x600
+fn test_size() -> Option<[f32; 2]> {
+    let v = std::env::var("MICTOOL_SIZE").ok()?;
+    let (w, h) = v.split_once('x')?;
+    Some([w.parse().ok()?, h.parse().ok()?])
+}
+
 /// Öffnet ein Fenster und blockiert, bis es zu ist. Gibt zurück, was danach passieren soll.
 pub fn run(core: Arc<Core>, rx: Receiver<UiCmd>, cmd: UiCmd, on_ctx: impl FnOnce(egui::Context)) -> Option<UiCmd> {
     let flyout = matches!(cmd, UiCmd::Flyout(..));
@@ -116,7 +143,7 @@ pub fn run(core: Arc<Core>, rx: Receiver<UiCmd>, cmd: UiCmd, on_ctx: impl FnOnce
             .with_resizable(false)
             .with_taskbar(false)
             .with_always_on_top(),
-        _ => vb.with_title("MicTool").with_inner_size([1120.0, 740.0]).with_min_inner_size([900.0, 600.0]),
+        _ => vb.with_title("MicTool").with_inner_size(test_size().unwrap_or([1200.0, 780.0])).with_min_inner_size([900.0, 520.0]),
     };
     let opts = eframe::NativeOptions { viewport: vb, centered: !flyout, persist_window: false, ..Default::default() };
     let next = Arc::new(Mutex::new(None));
@@ -227,6 +254,24 @@ impl eframe::App for App {
         self.screenshot(&ctx);
     }
 
+    /// Für automatische Tests: MICTOOL_CLICKS="x,y;x,y>x2,y2" klickt und zieht im Fotomodus, ohne die echte Maus
+    fn raw_input_hook(&mut self, _: &egui::Context, raw: &mut egui::RawInput) {
+        let Some((_, n)) = &self.shot else { return };
+        let Ok(all) = std::env::var("MICTOOL_CLICKS") else { return };
+        raw.events.retain(|e| !matches!(e, egui::Event::PointerMoved(_) | egui::Event::PointerGone | egui::Event::PointerButton { .. }));
+        let step = n.saturating_sub(8);
+        let Some(one) = all.split(';').nth(step as usize / 5) else { return };
+        let at: Vec<egui::Pos2> = one.split('>').filter_map(|p| p.split_once(',')).filter_map(|(x, y)| Some(pos2(x.parse().ok()?, y.parse().ok()?))).collect();
+        let (Some(&a), Some(&b)) = (at.first(), at.last()) else { return };
+        let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        raw.events.push(match step % 5 {
+            0 => egui::Event::PointerMoved(a),
+            1 => button(a, true),
+            2 | 3 => egui::Event::PointerMoved(b),
+            _ => button(b, false),
+        });
+    }
+
     fn persist_egui_memory(&self) -> bool {
         false
     }
@@ -263,6 +308,9 @@ impl App {
             copied: None,
             speakers: 0.0,
             shot: std::env::var_os("MICTOOL_SHOT").map(|p| (p.into(), 0)),
+            detail: false,
+            area: 0,
+            logo: None,
         };
         if let Page::Mic(id) = page {
             app.select_default(id);
@@ -277,14 +325,18 @@ impl App {
                 app.trim = app.core.cfg.lock().unwrap().sounds.first().map(|s| s.id);
                 app.trim.into_iter().for_each(|id| app.core.send(Cmd::Wave(id)));
             }
-            Ok("settings" | "settings2") => app.page = Page::Settings,
+            Ok(p) if p.starts_with("settings") => {
+                app.page = Page::Settings;
+                app.area = p[8..].parse().unwrap_or(0);
+            }
             Ok(p @ ("setup" | "result")) => {
                 if let Page::Mic(id) = app.page {
                     app.wizard = Some(if p == "setup" { Wizard::new(id) } else { Wizard::demo(id) });
                 }
             }
-            Ok("output") => app.sel = Sel::Output,
-            Ok("input") => app.sel = Sel::Input,
+            Ok("output") => (app.sel, app.detail) = (Sel::Output, true),
+            Ok("input") => (app.sel, app.detail) = (Sel::Input, true),
+            Ok("fx") => app.detail = true,
             _ => {}
         }
         app
@@ -293,7 +345,7 @@ impl App {
     fn select_default(&mut self, mic: u32) {
         let c = self.core.cfg.lock().unwrap();
         let chain = c.mics.iter().find(|m| m.id == mic).map(|m| &m.chain[..]).unwrap_or(&[]);
-        self.sel = chain.iter().find(|s| s.kind == FxKind::ParamEq).or(chain.first()).map_or(Sel::Input, |s| Sel::Fx(s.id));
+        self.sel = default_sel(chain);
     }
 
     fn leave(&mut self, ctx: &egui::Context, next: Option<UiCmd>) {
@@ -325,28 +377,47 @@ impl App {
     // ------------------------------------------------------------ Großes Fenster
 
     fn full_ui(&mut self, ui: &mut Ui, cfg: &mut Config, view: &View) {
-        Panel::left("seite")
-            .exact_size(250.0)
-            .resizable(false)
-            .frame(Frame::new().fill(PANEL).inner_margin(Margin::same(12)))
-            .show(ui, |ui| self.sidebar(ui, cfg));
-        if let Some((msg, t)) = view.message.as_ref().filter(|(_, t)| t.elapsed().as_secs() < 8) {
-            let _ = t;
-            Panel::bottom("meldung").frame(Frame::new().fill(RAISED).inner_margin(Margin::symmetric(16, 10))).show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(icon(ic::WARN, 15.0).color(ACCENT));
-                    ui.label(msg);
-                });
-            });
-        }
         if self.wizard.as_ref().is_some_and(|w| self.page != Page::Mic(w.mic)) {
             self.wizard.take().unwrap().cancel(&self.core, cfg);
         }
-        CentralPanel::default().frame(Frame::new().fill(BG).inner_margin(Margin::same(20))).show(ui, |ui| match self.page {
-            Page::Mic(id) => match cfg.mics.iter().position(|m| m.id == id) {
-                Some(i) => self.mic_page(ui, cfg, i, view),
-                None => self.page = cfg.mics.first().map_or(Page::Settings, |m| Page::Mic(m.id)),
-            },
+        if let Page::Mic(id) = self.page {
+            if !cfg.mics.iter().any(|m| m.id == id) {
+                self.page = cfg.mics.first().map_or(Page::Settings, |m| Page::Mic(m.id));
+            }
+        }
+        ui.painter().rect_filled(ui.max_rect(), 0.0, BG);
+        let all = ui.max_rect().shrink(GAP);
+        let rail = Rect::from_min_size(all.min, vec2(RAIL, all.height()));
+        panel(ui, "leiste", rail, vec2(10.0, 10.0), |ui| self.rail(ui, cfg));
+
+        let mut right = Rect::from_min_max(pos2(rail.right() + GAP, all.top()), all.max);
+        if matches!(self.page, Page::Mic(_) | Page::Settings) {
+            let w = (right.width() - GAP - 540.0).clamp(260.0, 300.0);
+            let left = Rect::from_min_size(right.min, vec2(w, right.height()));
+            right.min.x = left.right() + GAP;
+            panel(ui, "liste", left, vec2(12.0, 12.0), |ui| {
+                if self.page == Page::Settings {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    for (k, (sym, name)) in AREAS.iter().enumerate() {
+                        if list_row(ui, self.area == k, sym, name, "", TEXT).1.clicked() {
+                            self.area = k;
+                        }
+                    }
+                } else {
+                    ScrollArea::vertical().id_salt("mikros").auto_shrink(false).show(ui, |ui| self.mic_list(ui, cfg));
+                }
+            });
+        }
+        let y = right.bottom() - FOOT;
+        let foot = Rect::from_min_max(pos2(right.left(), y), right.max);
+        panel(ui, "fuss", foot, vec2(12.0, 12.0), |ui| self.foot(ui, cfg, view));
+        let main = Rect::from_min_max(right.min, pos2(right.right(), y - GAP));
+        panel(ui, "inhalt", main, vec2(20.0, 20.0), |ui| match self.page {
+            Page::Mic(id) => {
+                if let Some(i) = cfg.mics.iter().position(|m| m.id == id) {
+                    self.mic_page(ui, cfg, i, view);
+                }
+            }
             Page::Sounds => self.sounds_page(ui, cfg, view),
             Page::Overlay => self.overlay_page(ui, cfg),
             Page::Remote => self.remote_page(ui, cfg),
@@ -354,147 +425,212 @@ impl App {
         });
     }
 
-    fn sidebar(&mut self, ui: &mut Ui, cfg: &mut Config) {
-        ui.label(RichText::new("Mikrofone").family(bold()).size(15.0));
-        let mut go = None;
-        for m in &mut cfg.mics {
-            let on = self.page == Page::Mic(m.id);
-            let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 56.0), Sense::click());
+    /// Schmale Leiste: das M, darunter die Bereiche, ganz unten ein fertiges Update
+    fn rail(&mut self, ui: &mut Ui, cfg: &mut Config) {
+        ui.spacing_mut().item_spacing.y = 8.0;
+        let logo = self.logo.get_or_insert_with(|| {
+            [false, true].map(|red| {
+                let img = egui::ColorImage::from_rgba_unmultiplied([72, 72], &crate::tray::icon_rgba(72, red));
+                ui.ctx().load_texture("logo", img, egui::TextureOptions::LINEAR)
+            })
+        });
+        let quiet = silent(cfg);
+        let (r, resp) = ui.allocate_exact_size(vec2(36.0, 36.0), Sense::hover());
+        ui.painter().image(logo[quiet as usize].id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), egui::Color32::WHITE);
+        resp.on_hover_text(if quiet { "Gerade hört dich niemand" } else { "Dein Mikrofon ist an" });
+        ui.add_space(4.0);
+        let mic = matches!(self.page, Page::Mic(_));
+        for (sym, name, p) in [
+            (ic::MIC, "Mikrofone", None),
+            (ic::MUSIC, "Soundboard", Some(Page::Sounds)),
+            (ic::SCREEN, "Stumm-Anzeige", Some(Page::Overlay)),
+            (ic::PHONE, "Fernbedienung", Some(Page::Remote)),
+            (ic::GEAR, "Einstellungen", Some(Page::Settings)),
+        ] {
+            let on = p.map_or(mic, |p| p == self.page);
+            if rail_button(ui, sym, name, on, false) {
+                match p {
+                    Some(p) => self.page = p,
+                    None if !mic => {
+                        if let Some(id) = cfg.mics.iter().find(|m| m.enabled).or(cfg.mics.first()).map(|m| m.id) {
+                            self.open_mic(cfg, id);
+                        }
+                    }
+                    None => {}
+                }
+            }
+        }
+        if let update::State::Ready(v) = &*self.core.update.lock().unwrap() {
+            let b = ui.max_rect();
+            let b = Rect::from_min_max(pos2(b.left(), b.bottom() - 36.0), b.max);
+            let mut c = ui.new_child(egui::UiBuilder::new().max_rect(b).id_salt("update"));
+            if rail_button(&mut c, ic::LOAD, &format!("Update auf {v} installieren. Dauert ein paar Sekunden, danach startet MicTool wieder."), false, true) {
+                install_update(&self.core);
+            }
+        }
+    }
+
+    fn open_mic(&mut self, cfg: &Config, id: u32) {
+        if self.page != Page::Mic(id) {
+            self.page = Page::Mic(id);
+            let chain = cfg.mics.iter().find(|m| m.id == id).map_or(&[][..], |m| &m.chain);
+            self.sel = default_sel(chain);
+        }
+        self.detail = false;
+    }
+
+    /// Die Mikrofone, unter dem gewählten seine Effekte
+    fn mic_list(&mut self, ui: &mut Ui, cfg: &mut Config) {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::hover());
+        ui.painter().text(pos2(r.left() + 12.0, r.center().y), Align2::LEFT_CENTER, "Mikrofone", FontId::new(14.0, bold()), TEXT);
+        if cfg.mics.is_empty() {
+            hint(ui, "Schließ ein Mikrofon an, es erscheint dann hier.");
+        }
+        for i in 0..cfg.mics.len() {
+            ui.add_space(4.0);
+            let m = &mut cfg.mics[i];
+            let id = m.id;
+            let open = self.page == Page::Mic(id);
+            let on = open && !self.detail;
+            let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 48.0), Sense::click());
             let name = short_name(&m.device.name);
             resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, name));
             if on || resp.hovered() || resp.has_focus() {
-                ui.painter().rect_filled(r, 6.0, if on { RAISED } else { HOVER.gamma_multiply(0.5) });
+                ui.painter().rect_filled(r, 8.0, if on { TINT } else { RAISED });
             }
-            let color = if m.enabled { TEXT } else { DIM };
-            let w = r.width() - if m.enabled { 54.0 } else { 20.0 };
-            text_elided(ui, pos2(r.left() + 10.0, r.top() + 19.0), w, name, 14.0, color);
-            let bar = Rect::from_min_max(pos2(r.left() + 10.0, r.bottom() - 15.0), pos2(r.right() - 44.0, r.bottom() - 10.0));
-            let missing = m.enabled && self.core.strip(m.id).is_some_and(|s| s.status.load(Relaxed) == ST_WAIT);
-            if missing {
-                ui.painter().text(bar.left_center(), Align2::LEFT_CENTER, "Nicht verbunden", FontId::proportional(12.0), ACCENT);
-            } else if m.enabled {
-                let lv = self.levels.get(&m.id).map_or(0.0, |l| l.1);
-                paint_meter(ui, bar, lv, &[]);
-            } else {
-                ui.painter().text(bar.left_center(), Align2::LEFT_CENTER, "Aus", FontId::proportional(12.0), DIM);
-            }
+            let at = |x: f32, w: f32| Rect::from_min_size(pos2(x, r.top()), vec2(w, r.height()));
+            let mut c = ui.new_child(egui::UiBuilder::new().max_rect(at(r.left() + 8.0, 24.0).shrink2(vec2(0.0, 12.0))).id_salt(("aktiv", id)));
+            toggle(&mut c, &mut m.enabled, "Mikrofon benutzen").on_hover_text("Mikrofon benutzen");
+
+            let side = at(r.right() - 76.0, 76.0);
+            let x = r.left() + 40.0;
+            text_elided(ui, pos2(x, r.top() + 18.0), side.left() - x, name, 14.0, if m.enabled { TEXT } else { DIM });
+            let bar = Rect::from_min_max(pos2(x, r.bottom() - 14.0), pos2(side.left() - 4.0, r.bottom() - 10.0));
+            paint_meter(ui, bar, if m.enabled { self.levels.get(&id).map_or(0.0, |l| l.1) } else { 0.0 }, &[]);
+            let gone = m.enabled && self.core.strip(id).is_some_and(|s| s.status.load(Relaxed) == ST_WAIT);
+            let quiet = m.muted || cfg.mute_all;
+            let (t, color) = match (m.enabled, gone, quiet) {
+                (false, ..) => ("Aus", DIM),
+                (_, true, _) => ("Getrennt", ACCENT),
+                (.., true) => ("Stumm", RED),
+                _ => ("An", GREEN),
+            };
             if m.enabled {
-                let b = Rect::from_center_size(pos2(r.right() - 22.0, r.center().y), vec2(30.0, 30.0));
-                let sym = if m.muted { ic::MIC_OFF } else { ic::MIC };
-                let mut c = ui.new_child(egui::UiBuilder::new().max_rect(b).id_salt(("stumm", m.id)));
-                if icon_button(&mut c, sym, m.muted.then_some(RED), if m.muted { "Freigeben" } else { "Stummschalten" }).clicked() {
+                let tip = if m.muted { "Freigeben" } else { "Stummschalten" };
+                let b = ui.interact(side.shrink2(vec2(6.0, 10.0)), Id::unique(("stumm", id)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+                b.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, m.muted, tip));
+                if b.hovered() || b.has_focus() {
+                    ui.painter().rect_filled(side.shrink2(vec2(6.0, 10.0)), 6.0, PICKED);
+                }
+                if b.on_hover_text(tip).clicked() {
                     m.muted = !m.muted;
                     self.core.send(Cmd::Beep(!m.muted));
                 }
             }
-            if resp.clicked() {
-                go = Some(m.id);
+            ui.painter().text(pos2(side.right() - 12.0, side.center().y), Align2::RIGHT_CENTER, t, FontId::proportional(12.0), color);
+            if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                self.open_mic(cfg, id);
+            }
+            if open && cfg.mics[i].enabled && self.wizard.is_none() {
+                if let Some(sh) = self.core.strip(id) {
+                    ui.horizontal_top(|ui| {
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        ui.add_space(12.0);
+                        ui.vertical(|ui| self.chain_list(ui, cfg, i, &sh));
+                    });
+                }
             }
         }
-        if let Some(id) = go {
-            self.page = Page::Mic(id);
-            let chain = &cfg.mics.iter().find(|m| m.id == id).unwrap().chain;
-            self.sel = chain.iter().find(|s| s.kind == FxKind::ParamEq).or(chain.first()).map_or(Sel::Input, |s| Sel::Fx(s.id));
-        }
-        ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
-            let mute = egui::Button::new(
-                RichText::new(if cfg.mute_all { "Alle freigeben" } else { "Alle stummschalten" })
-                    .color(if cfg.mute_all { ON_ACCENT } else { TEXT }),
-            )
-            .fill(if cfg.mute_all { RED } else { RAISED });
-            if ui.add_sized([ui.available_width(), 34.0], mute).clicked() {
+    }
+
+    /// Fußleiste: links der Zustand, rechts Aufnehmen, Abhören und Stummschalten
+    fn foot(&mut self, ui: &mut Ui, cfg: &mut Config, view: &View) {
+        let mic = match self.page {
+            Page::Mic(id) => cfg.mics.iter().position(|m| m.id == id && m.enabled),
+            _ => None,
+        };
+        let sh = mic.and_then(|i| self.core.strip(cfg.mics[i].id));
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            // Feste Breite, sonst rutschen die Knöpfe daneben beim Umschalten unter der Maus weg
+            if mute_button(ui, cfg.mute_all, 152.0) {
                 cfg.mute_all = !cfg.mute_all;
                 self.core.send(Cmd::Beep(!cfg.mute_all));
             }
-            ui.add_space(4.0);
-            for (p, sym, t) in [(Page::Settings, ic::GEAR, "Einstellungen"), (Page::Remote, ic::PHONE, "Fernbedienung"), (Page::Overlay, ic::SCREEN, "Stumm-Anzeige"), (Page::Sounds, ic::MUSIC, "Soundboard")] {
-                let on = self.page == p;
-                let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 38.0), Sense::click());
-                resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, t));
-                if on || resp.hovered() || resp.has_focus() {
-                    ui.painter().rect_filled(r, 6.0, if on { RAISED } else { HOVER.gamma_multiply(0.5) });
+            if let (Some(i), Some(sh)) = (mic, sh.as_ref().filter(|_| self.wizard.is_none())) {
+                let m = &mut cfg.mics[i];
+                if icon_button(ui, ic::HEAD, m.monitor.then_some(ACCENT), "Dich selbst über Kopfhörer hören").clicked() {
+                    m.monitor = !m.monitor;
                 }
-                ui.painter().text(pos2(r.left() + 20.0, r.center().y), Align2::CENTER_CENTER, sym, FontId::new(16.0, icons()), TEXT);
-                ui.painter().text(pos2(r.left() + 40.0, r.center().y), Align2::LEFT_CENTER, t, FontId::proportional(14.0), TEXT);
-                if resp.clicked() {
-                    self.page = p;
-                }
+                self.test_buttons(ui, sh);
             }
-            if let update::State::Ready(v) = &*self.core.update.lock().unwrap() {
-                let b = egui::Button::new(RichText::new(format!("Update auf {v} installieren")).color(ON_ACCENT).family(bold())).fill(ACCENT);
-                if ui.add_sized([ui.available_width(), 34.0], b).on_hover_text("Dauert ein paar Sekunden. MicTool startet danach von selbst wieder.").clicked() {
-                    install_update(&self.core);
-                }
+            ui.add_space(8.0);
+            let rest = ui.available_rect_before_wrap();
+            let mut c = ui.new_child(egui::UiBuilder::new().id_salt("zustand").max_rect(rest.with_min_x(rest.left() + 8.0)).layout(Layout::left_to_right(Align::Center)));
+            if let Some((msg, _)) = view.message.as_ref().filter(|(_, t)| t.elapsed().as_secs() < 8) {
+                c.label(icon(ic::WARN, 15.0).color(ACCENT));
+                c.add(egui::Label::new(msg).truncate()).on_hover_text(msg);
+                return;
+            }
+            let (t, color, rest) = state(cfg, view, mic.zip(sh.as_deref()));
+            c.add(egui::Label::new(RichText::new(&t).family(bold()).color(color)).truncate()).on_hover_text(&t);
+            if !rest.is_empty() && c.available_width() > 90.0 {
+                c.add(egui::Label::new(RichText::new(&rest).color(DIM)).truncate()).on_hover_text(&rest);
             }
         });
     }
 
     fn mic_page(&mut self, ui: &mut Ui, cfg: &mut Config, i: usize, view: &View) {
         let id = cfg.mics[i].id;
-        let Some(sh) = self.core.strip(id) else {
-            ui.spinner();
-            return;
-        };
-        ui.horizontal(|ui| {
-            toggle(ui, &mut cfg.mics[i].enabled, "Mikrofon aktiv");
-            ui.heading(short_name(&cfg.mics[i].device.name));
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if !cfg.mics[i].enabled || self.wizard.is_some() {
-                    return;
-                }
-                if accent_button(ui, "Auto-Einrichtung").on_hover_text("Misst Raum, Tastatur, Maus und deine Stimme und stellt alles passend ein").clicked() {
-                    sh.test.store(TEST_LIVE, Relaxed);
-                    self.wizard = Some(Wizard::new(id));
-                }
-                self.preset_menu(ui, cfg, i);
-                let m = &mut cfg.mics[i];
-                if icon_button(ui, ic::HEAD, m.monitor.then_some(ACCENT), "Dich selbst über Kopfhörer hören").clicked() {
-                    m.monitor = !m.monitor;
-                }
-                self.test_buttons(ui, &sh);
-            });
-        });
         if !cfg.mics[i].enabled {
             if let Some(mut w) = self.wizard.take() {
                 w.cancel(&self.core, cfg);
             }
-            ui.add_space(12.0);
-            ui.label("Dieses Mikrofon ist aus.");
-            hint(ui, "Schalte es oben ein, um es zu bearbeiten. Die Effektkette bleibt gespeichert.");
-            return;
-        }
-        self.status_line(ui, cfg, i, &sh, view);
-        ui.add_space(6.0);
-        if let Some(mut w) = self.wizard.take() {
-            let level = self.levels.get(&id).map_or(0.0, |l| l.0);
-            match w.show(ui, &self.core, cfg, i, &sh, level) {
-                End::Open => self.wizard = Some(w),
-                End::Closed => {
-                    let c = &cfg.mics[i].chain;
-                    self.sel = c.iter().find(|s| s.kind == FxKind::ParamEq).or(c.first()).map_or(Sel::Input, |s| Sel::Fx(s.id));
-                }
+            ui.heading(short_name(&cfg.mics[i].device.name));
+            ui.label("Dieses Mikrofon ist aus. Seine Effekte bleiben gespeichert.");
+            ui.add_space(4.0);
+            if accent_button(ui, "Einschalten").clicked() {
+                cfg.mics[i].enabled = true;
             }
             return;
         }
-
-        if let Some(r) = &cfg.rule {
-            hint(ui, &format!("Profil für {} ist aktiv: {}. Endet das Programm, gilt wieder dein normaler Klang.", crate::apps::title(&r.exe), act_name(&r.act)));
+        let Some(sh) = self.core.strip(id) else {
+            ui.spinner();
+            return;
+        };
+        if let Some(mut w) = self.wizard.take() {
+            let level = self.levels.get(&id).map_or(0.0, |l| l.0);
+            let end = ScrollArea::vertical().id_salt("einrichtung").auto_shrink(false).show(ui, |ui| w.show(ui, &self.core, cfg, i, &sh, level)).inner;
+            match end {
+                End::Open => self.wizard = Some(w),
+                End::Closed => self.sel = default_sel(&cfg.mics[i].chain),
+            }
+            return;
         }
-        if tone_row(ui, cfg, i) {
-            self.sel = cfg.mics[i].chain.iter().find(|s| s.kind == FxKind::Tone).map_or(Sel::Input, |s| Sel::Fx(s.id));
-        }
-        ui.add_space(8.0);
-
-        let full = ui.available_rect_before_wrap();
-        let (l, r) = (
-            Rect::from_min_max(full.min, pos2(full.left() + 270.0, full.bottom())),
-            Rect::from_min_max(pos2(full.left() + 290.0, full.top()), full.max),
-        );
-        ui.scope_builder(egui::UiBuilder::new().max_rect(l).id_salt("kette"), |ui| {
-            ScrollArea::vertical().id_salt("kette-rolle").show(ui, |ui| self.chain_list(ui, cfg, i, &sh));
+        ui.horizontal(|ui| {
+            if let Some(k) = segment(ui, "ansicht", &[("Überblick", !self.detail, ""), ("Effekt", self.detail, "")]) {
+                self.detail = k == 1;
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.button("Auto-Einrichtung").on_hover_text("Misst Raum, Tastatur, Maus und deine Stimme und stellt alles passend ein").clicked() {
+                    sh.test.store(TEST_LIVE, Relaxed);
+                    self.wizard = Some(Wizard::new(id));
+                }
+                self.preset_menu(ui, cfg, i);
+            });
         });
-        ui.scope_builder(egui::UiBuilder::new().max_rect(r).id_salt("detail"), |ui| {
-            ScrollArea::vertical().id_salt("detail-rolle").auto_shrink(false).show(ui, |ui| match self.sel {
+        ui.add_space(4.0);
+        ScrollArea::vertical().id_salt(("mikro", self.detail)).auto_shrink(false).show(ui, |ui| {
+            if view.devs.main_out(&cfg.main_out).is_none() && cfg.mics[i].output.is_none() {
+                cable_notice(ui, &self.core);
+            }
+            if let Some(r) = &cfg.rule {
+                hint(ui, &format!("Profil für {} ist aktiv: {}. Endet das Programm, gilt wieder dein normaler Klang.", crate::apps::title(&r.exe), act_name(&r.act)));
+            }
+            if !self.detail {
+                return self.overview(ui, cfg, i, &sh);
+            }
+            card(ui, "", |ui| match self.sel {
                 Sel::Input => self.input_detail(ui, cfg, i),
                 Sel::Output => self.output_detail(ui, cfg, i, &sh, view),
                 Sel::Fx(f) => match cfg.mics[i].chain.iter().position(|s| s.id == f) {
@@ -505,34 +641,44 @@ impl App {
         });
     }
 
-    fn status_line(&mut self, ui: &mut Ui, cfg: &Config, i: usize, sh: &StripShared, view: &View) {
+    /// Pegel, Klang und Equalizer auf einen Blick
+    fn overview(&mut self, ui: &mut Ui, cfg: &mut Config, i: usize, sh: &StripShared) {
         let (inp, out) = self.levels.get(&cfg.mics[i].id).copied().unwrap_or_default();
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Eingang").small().color(DIM));
-            meter(ui, vec2(170.0, 7.0), inp, &[]);
-            ui.add_space(8.0);
-            ui.label(RichText::new("Ausgang").small().color(DIM));
-            meter(ui, vec2(170.0, 7.0), out, &[]);
-            ui.add_space(8.0);
-            let test = sh.test.load(Relaxed);
-            let (t, c) = if sh.status.load(Relaxed) == ST_WAIT {
-                (sh.error.lock().unwrap().clone(), RED)
-            } else if test == TEST_REC {
-                (format!("Aufnahme {:.0} s, sprich jetzt", sh.test_len.get()), RED)
-            } else if test == TEST_PLAY {
-                ("Testschleife läuft, nur du hörst sie".into(), ACCENT)
-            } else if cfg.mute_all || cfg.mics[i].muted {
-                ("Stumm".into(), RED)
-            } else if sh.talk_blocked.load(Relaxed) {
-                ("Sprechtaste sperrt".into(), ACCENT)
-            } else {
-                (String::new(), DIM)
-            };
-            ui.label(RichText::new(t).small().color(c));
+        card(ui, "", |ui| {
+            let m = &mut cfg.mics[i];
+            ui.horizontal(|ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.add(egui::Label::new("Effekte an").sense(Sense::click())).clicked() {
+                        m.chain_on = !m.chain_on;
+                    }
+                    toggle(ui, &mut m.chain_on, "Effekte an").on_hover_text("Zum Vergleichen alle Effekte auf einmal umgehen");
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        ui.add(egui::Label::new(RichText::new(short_name(&m.device.name)).heading()).truncate());
+                    });
+                });
+            });
+            for (name, v) in [("Eingang", inp), ("Ausgang", out)] {
+                let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::hover());
+                ui.painter().text(r.left_center(), Align2::LEFT_CENTER, name, FontId::proportional(14.0), DIM);
+                let db = crate::dsp::lin_to_db(v);
+                let t = if db < -60.0 { "still".to_string() } else { de(format!("{db:.0} dB")) };
+                ui.painter().text(r.right_center(), Align2::RIGHT_CENTER, t, FontId::proportional(14.0), TEXT);
+                paint_meter(ui, Rect::from_min_max(pos2(r.left() + 84.0, r.center().y - 4.0), pos2(r.right() - 76.0, r.center().y + 4.0)), v, &[]);
+            }
         });
-        if view.devs.main_out(&cfg.main_out).is_none() && cfg.mics[i].output.is_none() {
-            cable_notice(ui, &self.core);
-        }
+        card(ui, "Klang", |ui| tone_row(ui, cfg, i));
+        let m = &mut cfg.mics[i];
+        let Some(s) = m.chain.iter_mut().find(|s| s.kind == FxKind::ParamEq) else { return };
+        card(ui, "", |ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Equalizer").family(bold()));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| hint(ui, if s.enabled { "Punkte ziehen" } else { "Ausgeschaltet, Haken links in der Liste" }));
+            });
+            sh.tap_on.store(true, Relaxed);
+            self.spectrum.update(&sh.pre.read());
+            let h = (ui.available_height() - 24.0).clamp(180.0, 420.0);
+            eq_graph(ui, &mut s.bands, &mut self.band, &self.spectrum.bins, h);
+        });
     }
 
     fn test_buttons(&mut self, ui: &mut Ui, sh: &StripShared) {
@@ -543,7 +689,7 @@ impl App {
         };
         match test {
             TEST_REC => {
-                if ui.button(RichText::new("Anhören")).clicked() {
+                if ui.button("Anhören").clicked() {
                     set(TEST_PLAY);
                 }
             }
@@ -568,6 +714,7 @@ impl App {
             .config(egui::containers::menu::MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside))
             .ui(ui, |ui| {
                 ui.set_min_width(240.0);
+                ui.spacing_mut().item_spacing.y = 2.0;
                 for (n, _) in builtin_chains() {
                     if ui.button(n).clicked() {
                         load = Some(n.to_string());
@@ -588,7 +735,7 @@ impl App {
                 }
                 ui.separator();
                 ui.horizontal(|ui| {
-                    ui.add(egui::TextEdit::singleline(&mut self.preset_name).hint_text("Name").desired_width(130.0));
+                    ui.add(egui::TextEdit::singleline(&mut self.preset_name).hint_text("Name").align(Align2::LEFT_CENTER).desired_width(130.0));
                     let name = self.preset_name.trim().to_string();
                     if ui.add_enabled(!name.is_empty(), egui::Button::new("Speichern")).clicked() {
                         cfg.chain_presets.retain(|p| p.name != name);
@@ -601,7 +748,7 @@ impl App {
             cfg.load_chain(i, &n);
             cfg.own_choice(i);
             let c = &cfg.mics[i].chain;
-            self.sel = c.iter().find(|s| s.kind == FxKind::ParamEq).or(c.first()).map_or(Sel::Input, |s| Sel::Fx(s.id));
+            self.sel = default_sel(c);
             egui::Popup::close_all(ui.ctx());
         }
         if let Some(k) = del {
@@ -611,48 +758,23 @@ impl App {
 
     // ------------------------------------------------------------ Signalkette
 
-    fn chain_row(&mut self, ui: &mut Ui, sel: Sel, title: &str, sub: &str, active: bool) -> (Rect, egui::Response) {
-        let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 42.0), Sense::click());
-        let on = self.sel == sel;
-        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, title));
-        ui.painter().rect_filled(r, 6.0, if on { RAISED } else if resp.hovered() { HOVER.gamma_multiply(0.6) } else { PANEL });
-        if on || resp.has_focus() {
-            ui.painter().rect_stroke(r, 6.0, Stroke::new(1.0, ACCENT), StrokeKind::Inside);
-        }
-        let c = if active { TEXT } else { DIM };
-        let x = r.left() + 34.0;
-        let w = r.width() - 86.0;
-        if sub.is_empty() {
-            text_elided(ui, pos2(x, r.center().y), w, title, 14.0, c);
-        } else {
-            text_elided(ui, pos2(x, r.top() + 14.0), w, title, 14.0, c);
-            text_elided(ui, pos2(x, r.bottom() - 11.0), w, sub, 12.0, DIM);
-        }
+    fn chain_row(&mut self, ui: &mut Ui, sel: Sel, sym: &str, title: &str, sub: &str, active: bool) -> Rect {
+        let on = self.detail && self.sel == sel;
+        let (r, resp) = list_row(ui, on, sym, title, sub, if active { TEXT } else { DIM });
         if resp.clicked() {
-            self.sel = sel;
+            (self.sel, self.detail) = (sel, true);
         }
-        (r, resp)
+        r
     }
 
     fn chain_list(&mut self, ui: &mut Ui, cfg: &mut Config, i: usize, sh: &StripShared) {
-        ui.spacing_mut().item_spacing.y = 5.0;
-        let sym = |ui: &Ui, r: Rect, s: &str| {
-            ui.painter().text(pos2(r.left() + 18.0, r.center().y), Align2::CENTER_CENTER, s, FontId::new(15.0, icons()), DIM);
-        };
         let m = &cfg.mics[i];
         let talk = match m.talk {
             TalkMode::Open => String::new(),
             TalkMode::PushToTalk => format!("Sprechtaste {}", hotkeys::label(&m.talk_key)),
             TalkMode::PushToMute => format!("Stummtaste {}", hotkeys::label(&m.talk_key)),
         };
-        let (r, _) = self.chain_row(ui, Sel::Input, "Eingang", &talk, true);
-        sym(ui, r, ic::MIC);
-
-        ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            toggle(ui, &mut cfg.mics[i].chain_on, "Alle Effekte");
-            ui.label(if cfg.mics[i].chain_on { "Effekte" } else { "Effekte umgangen" });
-        });
+        self.chain_row(ui, Sel::Input, ic::MIC, "Eingang", &talk, true);
 
         let top = ui.cursor().top();
         let n = cfg.mics[i].chain.len();
@@ -670,28 +792,27 @@ impl App {
                 FxKind::Tone => TONES[(s.p[0].round() as usize).min(TONES.len() - 1)].name.into(),
                 _ => String::new(),
             };
-            let (r, _) = self.chain_row(ui, Sel::Fx(id), kind.name(), &sub, enabled && chain_on);
+            let r = self.chain_row(ui, Sel::Fx(id), "", kind.name(), &sub, enabled && chain_on);
             // Griff zum Umsortieren
-            let grip = Rect::from_min_size(r.min, vec2(30.0, r.height()));
+            let grip = Rect::from_min_max(pos2(r.right() - 32.0, r.top()), r.max);
             let g = ui.interact(grip, Id::unique(("griff", id)), Sense::drag()).on_hover_cursor(egui::CursorIcon::Grab);
-            sym(ui, r, ic::GRIP);
+            ui.painter().text(grip.center(), Align2::CENTER_CENTER, ic::GRIP, FontId::new(13.0, icons()), if g.hovered() || g.dragged() { TEXT } else { egui::Color32::from_rgb(98, 98, 108) });
             if g.dragged() {
                 if let Some(p) = g.interact_pointer_pos() {
-                    let to = (((p.y - top) / 47.0).floor().max(0.0) as usize).min(n - 1);
+                    let to = (((p.y - top) / ROW).floor().max(0.0) as usize).min(n - 1);
                     if to != k {
                         mv = Some((k, to));
                     }
                 }
             }
-            let sw = Rect::from_center_size(pos2(r.right() - 26.0, r.center().y), vec2(36.0, 20.0));
-            let mut c = ui.new_child(egui::UiBuilder::new().max_rect(sw).id_salt(("an", id)));
+            let mut c = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_size(pos2(r.left() + 8.0, r.top() + 6.0), vec2(24.0, 24.0))).id_salt(("an", id)));
             toggle(&mut c, &mut cfg.mics[i].chain[k].enabled, kind.name());
             // Kleine Anzeige, wie stark der Effekt gerade regelt
             if enabled && chain_on {
                 if let Some(v) = sh.meters.lock().unwrap().get(&id).map(|m| m.get()) {
-                    let w = (v.abs() / 24.0).clamp(0.0, 1.0) * (r.width() - 44.0);
+                    let w = (v.abs() / 24.0).clamp(0.0, 1.0) * (r.width() - 76.0);
                     if w > 1.0 && !matches!(kind, FxKind::Gain) {
-                        let b = Rect::from_min_size(pos2(r.left() + 34.0, r.bottom() - 3.0), vec2(w, 2.0));
+                        let b = Rect::from_min_size(pos2(r.left() + 40.0, r.bottom() - 5.0), vec2(w, 2.0));
                         ui.painter().rect_filled(b, 1.0, if v < 0.0 { ACCENT } else { GREEN });
                     }
                 }
@@ -701,13 +822,16 @@ impl App {
             let s = cfg.mics[i].chain.remove(a);
             cfg.mics[i].chain.insert(b, s);
         }
+        self.chain_row(ui, Sel::Output, ic::SPEAKER, "Ausgang", "", true);
 
         let mut add = None;
-        ui.menu_button("Effekt hinzufügen", |ui| {
+        let b = list_row(ui, false, ic::ADD, "Effekt hinzufügen", "", DIM).1;
+        egui::Popup::menu(&b).show(|ui| {
             ui.set_min_width(300.0);
+            ui.spacing_mut().item_spacing.y = 0.0;
             ScrollArea::vertical().max_height(460.0).show(ui, |ui| {
                 for k in FxKind::ALL {
-                    if ui.add(egui::Button::new(k.name()).min_size(vec2(280.0, 26.0))).on_hover_text(k.hint()).clicked() {
+                    if ui.add(egui::Button::new(k.name()).min_size(vec2(280.0, 30.0))).on_hover_text(k.hint()).clicked() {
                         add = Some(k);
                         ui.close();
                     }
@@ -717,7 +841,7 @@ impl App {
         if let Some(k) = add {
             let mut s = FxSlot::new(k);
             s.id = cfg.new_id();
-            self.sel = Sel::Fx(s.id);
+            (self.sel, self.detail) = (Sel::Fx(s.id), true);
             let c = &mut cfg.mics[i].chain;
             // Ein Limiter am Ende soll am Ende bleiben
             let end = if c.last().is_some_and(|l| l.kind == FxKind::Limiter) && k != FxKind::Limiter { c.len() - 1 } else { c.len() };
@@ -730,10 +854,6 @@ impl App {
             };
             c.insert(at, s);
         }
-        ui.add_space(4.0);
-
-        let (r, _) = self.chain_row(ui, Sel::Output, "Ausgang", "", true);
-        sym(ui, r, "\u{E767}");
     }
 
     fn fx_detail(&mut self, ui: &mut Ui, mic: &mut MicCfg, k: usize, sh: &StripShared) {
@@ -741,7 +861,7 @@ impl App {
         let s = &mut mic.chain[k];
         let mut remove = false;
         ui.horizontal(|ui| {
-            ui.label(RichText::new(s.kind.name()).family(bold()).size(17.0));
+            ui.heading(s.kind.name());
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 remove = icon_button(ui, ic::DEL, None, "Effekt entfernen").clicked();
                 if ui.button("Zurücksetzen").clicked() {
@@ -755,17 +875,13 @@ impl App {
         ui.add_space(8.0);
 
         if s.kind == FxKind::ParamEq {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new("Vorlage").color(DIM));
-                for (n, b) in &EQ_TEMPLATES {
-                    if chip(ui, n, s.bands[..] == b[..]).clicked() {
-                        s.bands = b.to_vec();
-                    }
-                }
-            });
+            let items: Vec<_> = EQ_TEMPLATES.iter().map(|(n, b)| (*n, s.bands[..] == b[..], "Vorlage")).collect();
+            if let Some(k) = segment(ui, "vorlage", &items) {
+                s.bands = EQ_TEMPLATES[k].1.to_vec();
+            }
             sh.tap_on.store(true, Relaxed);
             self.spectrum.update(&sh.pre.read());
-            eq_graph(ui, &mut s.bands, &mut self.band, &self.spectrum.bins);
+            eq_graph(ui, &mut s.bands, &mut self.band, &self.spectrum.bins, (ui.clip_rect().height() - 300.0).clamp(180.0, 300.0));
             hint(ui, "Punkte ziehen, Mausrad ändert die Breite, Doppelklick fügt ein Band hinzu, Rechtsklick entfernt es.");
             self.band = self.band.min(s.bands.len().saturating_sub(1));
             if let Some(b) = s.bands.get_mut(self.band) {
@@ -780,11 +896,13 @@ impl App {
                     });
                 });
                 let sp = |name, unit, min, max, default, log| ParamSpec { name, unit, min, max, default, log };
-                param(ui, &sp("Frequenz", "Hz", 20.0, 20000.0, 1000.0, true), &mut b.freq);
-                if b.kind.has_gain() {
-                    param(ui, &sp("Anhebung", "dB", -18.0, 18.0, 0.0, false), &mut b.gain);
-                }
-                param(ui, &sp("Güte (Schmalheit)", "Q", 0.1, 20.0, 1.0, true), &mut b.q);
+                let sp = [
+                    sp("Frequenz", "Hz", 20.0, 20000.0, 1000.0, true),
+                    sp("Anhebung", "dB", -18.0, 18.0, 0.0, false),
+                    sp("Güte (Schmalheit)", "Q", 0.1, 20.0, 1.0, true),
+                ];
+                let gain = b.kind.has_gain();
+                knobs(ui, 3, sp.iter().zip([&mut b.freq, &mut b.gain, &mut b.q]).filter(|(s, _)| gain || s.unit != "dB"));
             }
         } else if s.kind == FxKind::GraphicEq {
             graphic_eq(ui, &mut s.p);
@@ -794,13 +912,9 @@ impl App {
             // Das Profil selbst wird oben über der Kette gewählt
             let t = &TONES[(s.p[0].round() as usize).min(TONES.len() - 1)];
             ui.label(format!("{}: {}", t.name, t.hint));
-            for (v, sp) in s.p.iter_mut().zip(s.kind.specs()).skip(1) {
-                param(ui, sp, v);
-            }
+            knobs(ui, 2, s.kind.specs().iter().zip(&mut s.p).skip(1));
         } else {
-            for (v, sp) in s.p.iter_mut().zip(s.kind.specs()) {
-                param(ui, sp, v);
-            }
+            knobs(ui, 2, s.kind.specs().iter().zip(&mut s.p));
         }
 
         match s.kind {
@@ -847,7 +961,7 @@ impl App {
             use FxKind::*;
             if matches!(s.kind, Gate | Expander | Compressor | UpwardCompressor | DeEsser | AutoGain | Limiter | Thump | DynEq) {
                 ui.add_space(4.0);
-                ui.label(RichText::new(format!("Regelt gerade {:+.1} dB", if v.abs() < 0.05 { 0.0 } else { v })).color(DIM));
+                ui.label(RichText::new(de(format!("Regelt gerade {:+.1} dB", if v.abs() < 0.05 { 0.0 } else { v }))).color(DIM));
             }
         }
         if remove {
@@ -909,7 +1023,8 @@ impl App {
                     for (k, (name, v)) in i.params.iter().enumerate() {
                         let mut x = *v;
                         ui.horizontal(|ui| {
-                            if ui.add(egui::Slider::new(&mut x, 0.0..=1.0).text(name)).changed() {
+                            row_label(ui, name);
+                            if regler(ui, vec2(ui.available_width().min(420.0), 24.0), &mut x, (0.0, 1.0), false, name).changed() {
                                 self.core.vst.set_param(slot, k, x);
                             }
                         });
@@ -927,14 +1042,13 @@ impl App {
 
     fn input_detail(&mut self, ui: &mut Ui, cfg: &mut Config, i: usize) {
         let m = &mut cfg.mics[i];
-        ui.label(RichText::new("Eingang").family(bold()).size(17.0));
+        ui.heading("Eingang");
         hint(ui, &m.device.name);
         section(ui, "Sprechtaste");
         ui.horizontal(|ui| {
-            for (t, n) in [(TalkMode::Open, "Immer offen"), (TalkMode::PushToTalk, "Push-to-Talk"), (TalkMode::PushToMute, "Push-to-Mute")] {
-                if chip(ui, n, m.talk == t).clicked() {
-                    m.talk = t;
-                }
+            const T: [(TalkMode, &str); 3] = [(TalkMode::Open, "Immer offen"), (TalkMode::PushToTalk, "Push-to-Talk"), (TalkMode::PushToMute, "Push-to-Mute")];
+            if let Some(k) = segment(ui, "sprechen", &T.map(|(t, n)| (n, m.talk == t, ""))) {
+                m.talk = T[k].0;
             }
         });
         if m.talk != TalkMode::Open {
@@ -947,11 +1061,10 @@ impl App {
         hint(ui, "Tasten funktionieren überall, auch im Spiel. Zusätzliche Maustasten gehen auch.");
         section(ui, "Signal");
         ui.horizontal(|ui| {
-            ui.label("Kanal");
-            for (t, n) in [(ChannelPick::Mix, "Beide"), (ChannelPick::Left, "Links"), (ChannelPick::Right, "Rechts")] {
-                if chip(ui, n, m.channel == t).clicked() {
-                    m.channel = t;
-                }
+            row_label(ui, "Kanal");
+            const T: [(ChannelPick, &str); 3] = [(ChannelPick::Mix, "Beide"), (ChannelPick::Left, "Links"), (ChannelPick::Right, "Rechts")];
+            if let Some(k) = segment(ui, "kanal", &T.map(|(t, n)| (n, m.channel == t, ""))) {
+                m.channel = T[k].0;
             }
         });
         toggle_row(ui, &mut m.windows_fx, "Windows-Klangverbesserungen zulassen", "Besser aus lassen: Windows filtert sonst zusätzlich und schneidet leise Stellen ab.");
@@ -960,8 +1073,7 @@ impl App {
     fn key_row(&mut self, ui: &mut Ui, label: &str, key: &mut Hotkey, salt: (&str, u32)) {
         let id = Id::unique(salt);
         ui.horizontal(|ui| {
-            let (r, _) = ui.allocate_exact_size(vec2(110.0, 28.0), Sense::hover());
-            ui.painter().text(r.left_center(), Align2::LEFT_CENTER, label, FontId::proportional(14.0), TEXT);
+            row_label(ui, label);
             let active = self.capture.as_ref().is_some_and(|c| c.0 == id);
             if active {
                 let cap = self.capture.as_mut().unwrap();
@@ -991,7 +1103,7 @@ impl App {
     }
 
     fn output_detail(&mut self, ui: &mut Ui, cfg: &mut Config, i: usize, sh: &StripShared, view: &View) {
-        ui.label(RichText::new("Ausgang").family(bold()).size(17.0));
+        ui.heading("Ausgang");
         hint(ui, "Hierhin geht das bearbeitete Signal. Mit mehreren virtuellen Kabeln bekommt jedes Mikro sein eigenes.");
         ui.add_space(8.0);
         let main = view.devs.main_out(&cfg.main_out).map_or("kein Kabel gefunden".to_string(), |d| short_name(&d.name).to_string());
@@ -1005,7 +1117,7 @@ impl App {
         let fx = sh.latency.load(Relaxed) as f32 / 48.0;
         ui.label(format!("Verzögerung durch Effekte: {fx:.0} ms"));
         ui.label(format!("Puffer zwischen den Geräten: etwa {:.0} ms", 20.0 + cfg.safety_ms));
-        ui.label(format!("CPU: {:.1} % eines Kerns", if run { sh.cpu.get() * 100.0 } else { 0.0 }));
+        ui.label(de(format!("CPU: {:.1} % eines Kerns", if run { sh.cpu.get() * 100.0 } else { 0.0 })));
         if let Some(o) = &view.main {
             ui.label(format!("Aussetzer am Hauptausgang: {}", o.underruns));
         }
@@ -1043,10 +1155,8 @@ impl App {
             cable_notice(ui, &self.core);
         }
         let sp = |name, min, max, default| ParamSpec { name, unit: "dB", min, max, default, log: false };
-        param(ui, &sp("Lautstärke für andere", -40.0, 12.0, -6.0), &mut cfg.sounds_out_db);
-        param(ui, &sp("Lautstärke für mich", -40.0, 12.0, -12.0), &mut cfg.sounds_mon_db);
-        param(ui, &sp("Mikro absenken", -40.0, 0.0, 0.0), &mut cfg.duck_db);
-        ui.add_space(8.0);
+        let sp = [sp("Lautstärke für andere", -40.0, 12.0, -6.0), sp("Lautstärke für mich", -40.0, 12.0, -12.0), sp("Mikro absenken", -40.0, 0.0, 0.0)];
+        card(ui, "", |ui| knobs(ui, 3, sp.iter().zip([&mut cfg.sounds_out_db, &mut cfg.sounds_mon_db, &mut cfg.duck_db])));
         if cfg.sounds.is_empty() {
             ui.add_space(40.0);
             ui.vertical_centered(|ui| {
@@ -1057,9 +1167,9 @@ impl App {
         }
         let mut remove = None;
         ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-            let cols = ((ui.available_width() + 10.0) / 210.0).floor().max(1.0) as usize;
-            let w = (ui.available_width() - 10.0 * (cols - 1) as f32) / cols as f32;
-            egui::Grid::new("sounds").spacing([10.0, 10.0]).show(ui, |ui| {
+            let cols = ((ui.available_width() + GAP) / 212.0).floor().max(1.0) as usize;
+            let w = (ui.available_width() - GAP * (cols - 1) as f32) / cols as f32;
+            egui::Grid::new("sounds").spacing([GAP, GAP]).show(ui, |ui| {
                 for k in 0..cfg.sounds.len() {
                     if self.sound_tile(ui, &mut cfg.sounds[k], w, view) {
                         remove = Some(k);
@@ -1078,18 +1188,19 @@ impl App {
 
     fn sound_tile(&mut self, ui: &mut Ui, s: &mut SoundCfg, w: f32, view: &View) -> bool {
         let mut remove = false;
-        let (r, resp) = ui.allocate_exact_size(vec2(w, 74.0), Sense::click());
+        let (r, resp) = ui.allocate_exact_size(vec2(w, 76.0), Sense::click());
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &s.name));
         let prog = progress(view, s.id);
-        ui.painter().rect_filled(r, 6.0, if resp.hovered() || resp.has_focus() { RAISED } else { PANEL });
+        ui.painter().rect_filled(r, 8.0, if prog.is_some() { TINT } else if resp.hovered() || resp.has_focus() { RAISED } else { CARD });
         if let Some(p) = prog {
-            let b = Rect::from_min_max(pos2(r.left(), r.bottom() - 4.0), pos2(r.left() + r.width() * p, r.bottom()));
+            let b = Rect::from_min_size(pos2(r.left() + 12.0, r.bottom() - 8.0), vec2((r.width() - 24.0) * p, 4.0));
             ui.painter().rect_filled(b, 2.0, ACCENT);
         }
-        ui.painter().text(pos2(r.left() + 20.0, r.top() + 24.0), Align2::CENTER_CENTER, if prog.is_some() { ic::STOP } else { ic::PLAY }, FontId::new(15.0, icons()), ACCENT);
+        ui.painter().text(pos2(r.left() + 20.0, r.top() + 24.0), Align2::CENTER_CENTER, if prog.is_some() { ic::STOP } else { ic::PLAY }, FontId::new(15.0, icons()), if prog.is_some() { ACCENT } else { DIM });
         text_elided(ui, pos2(r.left() + 38.0, r.top() + 24.0), r.width() - 84.0, &s.name, 14.0, TEXT);
         let (sub, c) = match view.sound_errors.get(&s.id) {
             Some(e) => (e.clone(), RED),
+            None if s.key.0.is_empty() => ("Ohne Taste".into(), DIM),
             None => (hotkeys::label(&s.key), DIM),
         };
         text_elided(ui, pos2(r.left() + 38.0, r.top() + 48.0), r.width() - 48.0, &sub, 12.0, c);
@@ -1101,7 +1212,7 @@ impl App {
         let btn = icon_button(&mut c, ic::MORE, None, "Sound bearbeiten");
         egui::Popup::menu(&btn).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
             ui.set_min_width(330.0);
-            ui.add(egui::TextEdit::singleline(&mut s.name).desired_width(300.0));
+            ui.add(egui::TextEdit::singleline(&mut s.name).align(Align2::LEFT_CENTER).desired_width(300.0));
             param(ui, &ParamSpec { name: "Lautstärke", unit: "dB", min: -40.0, max: 12.0, default: 0.0, log: false }, &mut s.gain_db);
             toggle_row(ui, &mut s.looped, "In Schleife abspielen", "");
             self.key_row(ui, "Taste", &mut s.key, ("sound", s.id));
@@ -1167,7 +1278,7 @@ impl App {
             ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
         }
         let g = ui.painter().with_clip_rect(r);
-        g.rect_filled(r, 6.0, PANEL);
+        g.rect_filled(r, 8.0, CARD);
         let n = w.peaks.len() as f32;
         let gain = |t: f32| if s.fade_in > 0.0 { ((t - a) / s.fade_in).min(1.0) } else { 1.0 } * if s.fade_out > 0.0 { ((b - t) / s.fade_out).min(1.0) } else { 1.0 };
         // Eine Säule je zwei Bildpunkte, darin zählt der höchste Wert
@@ -1179,7 +1290,7 @@ impl App {
             let inside = t >= a && t <= b;
             let h = (v * if inside { gain(t).max(0.0) } else { 1.0 } * 84.0).max(0.5);
             let x = x_of(t);
-            g.line_segment([pos2(x, r.center().y - h), pos2(x, r.center().y + h)], Stroke::new(1.4, if inside { ACCENT } else { LINE }));
+            g.line_segment([pos2(x, r.center().y - h), pos2(x, r.center().y + h)], Stroke::new(1.4, if inside { ACCENT } else { PICKED }));
         }
         for x in [x_of(a), x_of(b)] {
             g.line_segment([pos2(x, r.top()), pos2(x, r.bottom())], Stroke::new(2.0, TEXT));
@@ -1192,15 +1303,15 @@ impl App {
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             fn time(v: &mut f32, min: f32, max: f32) -> egui::DragValue<'_> {
-                egui::DragValue::new(v).range(min..=max).speed(0.01).fixed_decimals(2).suffix(" s")
+                egui::DragValue::new(v).range(min..=max).speed(0.01).fixed_decimals(2).suffix(" s").custom_formatter(|v, _| de(format!("{v:.2}"))).custom_parser(un_de)
             }
             ui.label("Anfang");
-            ui.add_sized([84.0, 26.0], time(&mut a, 0.0, b - 0.05));
+            ui.add_sized([84.0, CONTROL], time(&mut a, 0.0, b - 0.05));
             ui.add_space(8.0);
             ui.label("Ende");
-            ui.add_sized([84.0, 26.0], time(&mut b, a + 0.05, secs));
+            ui.add_sized([84.0, CONTROL], time(&mut b, a + 0.05, secs));
             ui.add_space(8.0);
-            ui.label(RichText::new(format!("Länge {:.2} s von {secs:.2} s", b - a)).color(DIM));
+            ui.label(RichText::new(de(format!("Länge {:.2} s von {secs:.2} s", b - a))).color(DIM));
         });
         (s.start, s.end) = (a, if b >= secs - 0.005 { 0.0 } else { b });
         let fade = |name| ParamSpec { name, unit: "s", min: 0.0, max: 5.0, default: 0.0, log: false };
@@ -1224,7 +1335,7 @@ impl App {
 
     fn copy_row(&mut self, ui: &mut Ui, name: &str, url: String) {
         ui.horizontal(|ui| {
-            let (r, _) = ui.allocate_exact_size(vec2(260.0, 28.0), Sense::hover());
+            let (r, _) = ui.allocate_exact_size(vec2(260.0, CONTROL), Sense::hover());
             text_elided(ui, r.left_center(), r.width(), name, 14.0, TEXT);
             let done = self.copied.as_ref().is_some_and(|(u, t)| *u == url && t.elapsed().as_secs() < 2);
             if ui.button(if done { "Kopiert" } else { "Adresse kopieren" }).clicked() {
@@ -1236,13 +1347,14 @@ impl App {
 
     fn remote_page(&mut self, ui: &mut Ui, cfg: &mut Config) {
         let st = self.core.remote.lock().unwrap().clone();
+        ui.heading("Fernbedienung");
+        ui.label(RichText::new("Mikros stummschalten und Sounds abspielen, ohne das Spiel zu verlassen").color(DIM));
+        ui.add_space(4.0);
         ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-            ui.heading("Fernbedienung");
-            hint(ui, "Mikros stummschalten und Sounds abspielen, ohne das Spiel zu verlassen.");
             if let Some(e) = st.error.as_ref().filter(|_| cfg.remote.phone || cfg.remote.deck) {
                 ui.label(RichText::new(e).color(RED));
             }
-            section(ui, "Handy");
+            card(ui, "Handy", |ui| {
             if toggle_row(ui, &mut cfg.remote.phone, "Mit dem Handy steuern", "Über dein WLAN, ohne App und ohne Internet.") && cfg.remote.phone_key.is_empty() {
                 cfg.remote.phone_key = remote::new_key().unwrap_or_default();
                 cfg.remote.phone &= !cfg.remote.phone_key.is_empty();
@@ -1260,7 +1372,7 @@ impl App {
                     ui.horizontal_top(|ui| {
                         if let Some((_, q)) = &self.qr {
                             let (r, _) = ui.allocate_exact_size(vec2(200.0, 200.0), Sense::hover());
-                            ui.painter().rect_filled(r, 6.0, egui::Color32::WHITE);
+                            ui.painter().rect_filled(r, 8.0, egui::Color32::WHITE);
                             let px = r.width() / (q.size() + 8) as f32;
                             for (x, y) in (0..q.size()).flat_map(|y| (0..q.size()).map(move |x| (x, y))).filter(|(x, y)| q.get_module(*x, *y)) {
                                 let at = r.min + vec2((x + 4) as f32, (y + 4) as f32) * px;
@@ -1296,7 +1408,8 @@ impl App {
                     });
                 }
             }
-            section(ui, "Stream Deck");
+            });
+            card(ui, "Stream Deck", |ui| {
             if toggle_row(ui, &mut cfg.remote.deck, "Mit dem Stream Deck steuern", "Geht auch mit anderen Programmen, die eine Adresse aufrufen können. Nur auf diesem PC.") && cfg.remote.deck_key.is_empty() {
                 cfg.remote.deck_key = remote::new_key().unwrap_or_default();
                 cfg.remote.deck &= !cfg.remote.deck_key.is_empty();
@@ -1313,12 +1426,14 @@ impl App {
                     self.copy_row(ui, &format!("Sound: {}", s.name), format!("{base}/sound/{}", s.id));
                 }
             }
+            });
             if cfg.remote.phone || cfg.remote.deck {
-                section(ui, "Erweitert");
+                card(ui, "Erweitert", |ui| {
                 ui.horizontal(|ui| {
                     row_label(ui, "Port");
-                    ui.add_sized([84.0, 26.0], egui::DragValue::new(&mut cfg.remote.port).range(1024..=65535).speed(0.0).update_while_editing(false));
+                    ui.add_sized([84.0, CONTROL], egui::DragValue::new(&mut cfg.remote.port).range(1024..=65535).speed(0.0).update_while_editing(false));
                     hint(ui, "Nur ändern, wenn er belegt ist. Danach den Code neu scannen und die Adressen neu kopieren.");
+                });
                 });
             }
         });
@@ -1326,152 +1441,173 @@ impl App {
 
     fn overlay_page(&mut self, ui: &mut Ui, cfg: &mut Config) {
         let o = &mut cfg.overlay;
-        ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+        ui.horizontal(|ui| {
             ui.heading("Stumm-Anzeige");
-            hint(ui, "Zeigt über allen Fenstern, dass dein Mikro stumm ist. Klicks gehen einfach hindurch.");
-            ui.add_space(6.0);
-            toggle_row(ui, &mut o.on, "Anzeige einschalten", "Geht auch mit Rechtsklick auf das Symbol im Infobereich.");
-            self.key_row(ui, "Taste an/aus", &mut o.key, ("anzeige", 0));
+            if o.on {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if accent_button(ui, if self.moving { "Fertig" } else { "Frei verschieben" }).clicked() {
+                        self.moving ^= true;
+                    }
+                });
+            }
+        });
+        let t = if self.moving {
+            "Zieh die umrahmten Anzeigen mit der Maus, auch auf einen anderen Bildschirm"
+        } else if o.on {
+            "Solange diese Seite offen ist, siehst du eine Vorschau"
+        } else {
+            "Zeigt über allen Fenstern, dass dein Mikro stumm ist"
+        };
+        ui.label(RichText::new(t).color(DIM));
+        ui.add_space(4.0);
+        ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            card(ui, "", |ui| {
+                toggle_row(ui, &mut o.on, "Anzeige einschalten", "Klicks gehen einfach hindurch. Geht auch mit Rechtsklick auf das Symbol im Infobereich.");
+                self.key_row(ui, "Taste an/aus", &mut o.key, ("anzeige", 0));
+            });
             if !o.on {
                 self.moving = false;
                 return;
             }
-            ui.horizontal(|ui| {
-                if accent_button(ui, if self.moving { "Fertig" } else { "Frei verschieben" }).clicked() {
-                    self.moving ^= true;
-                }
-                hint(ui, if self.moving { "Zieh die umrahmten Anzeigen mit der Maus, auch auf einen anderen Bildschirm." } else { "Solange diese Seite offen ist, siehst du eine Vorschau." });
-            });
             const PARTS: [(&str, &str); 3] = [("Schild", "Symbol mit Text"), ("Symbol", "Nur ein kleiner Kreis mit Mikrofon"), ("Leiste", "Ein farbiger Streifen, zum Beispiel ganz oben")];
             for (k, p) in o.parts.iter_mut().enumerate() {
                 ui.push_id(("teil", k), |ui| {
-                    ui.add_space(8.0);
-                    toggle_row(ui, &mut p.on, PARTS[k].0, PARTS[k].1);
-                    if !p.on {
-                        return;
-                    }
-                    ui.horizontal(|ui| {
-                        row_label(ui, "Sichtbar");
-                        for (w, t) in [(OverlayWhen::Muted, "Solange stumm"), (OverlayWhen::Change, "Kurz beim Umschalten"), (OverlayWhen::Always, "Immer")] {
-                            if chip(ui, t, p.when == w).clicked() {
-                                p.when = w;
+                    card(ui, "", |ui| {
+                        toggle_row(ui, &mut p.on, PARTS[k].0, PARTS[k].1);
+                        if !p.on {
+                            return;
+                        }
+                        ui.horizontal_top(|ui| {
+                            row_label(ui, "Sichtbar");
+                            const T: [(OverlayWhen, &str); 3] = [(OverlayWhen::Muted, "Solange stumm"), (OverlayWhen::Change, "Kurz beim Umschalten"), (OverlayWhen::Always, "Immer")];
+                            if let Some(i) = segment(ui, "wann", &T.map(|(w, t)| (t, p.when == w, ""))) {
+                                p.when = T[i].0;
                             }
+                        });
+                        ui.horizontal_top(|ui| {
+                            row_label(ui, "Lage");
+                            let bar = k == overlay::BAR;
+                            let (l, r, top, low) = if bar { (0.0, 100.0, 0.0, 100.0) } else { (1.0, 99.0, 2.0, 94.0) };
+                            let full = bar && p.len > 99.9;
+                            let all = [("Oben links", l, top), ("Oben Mitte", 50.0, top), ("Oben rechts", r, top), ("Unten links", l, low), ("Unten Mitte", 50.0, low), ("Unten rechts", r, low)];
+                            let all: Vec<_> = if full { vec![("Oben", 50.0, top), ("Unten", 50.0, low)] } else { all.to_vec() };
+                            let items: Vec<_> = all.iter().map(|(t, x, y)| (*t, (full || (p.x - x).abs() < 0.05) && (p.y - y).abs() < 0.05, "")).collect();
+                            if let Some(i) = segment(ui, "lage", &items) {
+                                (p.x, p.y) = (all[i].1, all[i].2);
+                            }
+                        });
+                        let pct = |name, min, max, default| ParamSpec { name, unit: "%", min, max, default, log: false };
+                        param(ui, &pct(if k == overlay::BAR { "Dicke" } else { "Größe" }, 50.0, 300.0, 100.0), &mut p.size);
+                        if k == overlay::BAR {
+                            param(ui, &pct("Länge", 5.0, 100.0, 100.0), &mut p.len);
                         }
                     });
-                    ui.horizontal(|ui| {
-                        row_label(ui, "Lage");
-                        let bar = k == overlay::BAR;
-                        let (l, r, top, low) = if bar { (0.0, 100.0, 0.0, 100.0) } else { (1.0, 99.0, 2.0, 94.0) };
-                        let all = [("Oben links", l, top), ("Oben Mitte", 50.0, top), ("Oben rechts", r, top), ("Unten links", l, low), ("Unten Mitte", 50.0, low), ("Unten rechts", r, low)];
-                        let full = bar && p.len > 99.9;
-                        for (t, x, y) in all.into_iter().filter(|a| !full || a.1 == 50.0) {
-                            let t = if full { t.split(' ').next().unwrap() } else { t };
-                            if chip(ui, t, (full || (p.x - x).abs() < 0.05) && (p.y - y).abs() < 0.05).clicked() {
-                                (p.x, p.y) = (x, y);
-                            }
-                        }
-                    });
-                    let pct = |name, min, max, default| ParamSpec { name, unit: "%", min, max, default, log: false };
-                    param(ui, &pct(if k == overlay::BAR { "Dicke" } else { "Größe" }, 50.0, 300.0, 100.0), &mut p.size);
-                    if k == overlay::BAR {
-                        param(ui, &pct("Länge", 5.0, 100.0, 100.0), &mut p.len);
-                    }
                 });
             }
-            section(ui, "Für alle");
-            param(ui, &ParamSpec { name: "Deckkraft", unit: "%", min: 20.0, max: 100.0, default: 95.0, log: false }, &mut o.alpha);
-            param(ui, &ParamSpec { name: "Dauer beim Umschalten", unit: "s", min: 0.5, max: 10.0, default: 1.5, log: false }, &mut o.secs);
-            toggle_row(ui, &mut o.warn, "Warnen, wenn du stumm redest", "Die Anzeige wird orange, im Schild steht \"Du bist stumm!\".");
-            toggle_row(ui, &mut o.hide_capture, "In Aufnahmen und Streams verstecken", "Nur du siehst die Anzeige, OBS und Bildschirmfotos nicht.");
-            hint(ui, "In Spielen klappt es im Fenster und im randlosen Vollbild. Im exklusiven Vollbild kann das Spiel die Anzeige verdecken.");
+            card(ui, "Für alle", |ui| {
+                param(ui, &ParamSpec { name: "Deckkraft", unit: "%", min: 20.0, max: 100.0, default: 95.0, log: false }, &mut o.alpha);
+                param(ui, &ParamSpec { name: "Dauer beim Umschalten", unit: "s", min: 0.5, max: 10.0, default: 1.5, log: false }, &mut o.secs);
+                toggle_row(ui, &mut o.warn, "Warnen, wenn du stumm redest", "Die Anzeige wird orange, im Schild steht \"Du bist stumm!\".");
+                toggle_row(ui, &mut o.hide_capture, "In Aufnahmen und Streams verstecken", "Nur du siehst die Anzeige, OBS und Bildschirmfotos nicht.");
+                hint(ui, "In Spielen klappt es im Fenster und im randlosen Vollbild. Im exklusiven Vollbild kann das Spiel die Anzeige verdecken.");
+            });
         });
     }
 
     fn settings_page(&mut self, ui: &mut Ui, cfg: &mut Config, view: &View) {
-        let mut area = ScrollArea::vertical().auto_shrink(false);
-        if self.shot.is_some() && std::env::var("MICTOOL_PAGE").is_ok_and(|p| p == "settings2") {
-            area = area.vertical_scroll_offset(560.0);
-        }
-        area.show(ui, |ui| {
-            ui.heading("Einstellungen");
-            section(ui, "Audiogeräte");
-            let auto = |d: Option<&DevInfo>| d.map_or("nichts gefunden".to_string(), |d| short_name(&d.name).to_string());
-            let a = format!("Automatisch ({})", auto(view.devs.main_out(&None)));
-            device_combo(ui, "Hauptausgang", ("haupt", 0), &mut cfg.main_out, &view.devs.outputs, &a);
-            if view.devs.main_out(&cfg.main_out).is_none() {
-                cable_notice(ui, &self.core);
-            } else if view.devs.main_out(&cfg.main_out).is_some_and(|d| d.cable) {
-                let mic = view.devs.inputs.iter().find(|d| d.cable && d.name.starts_with(crate::cable::NAME));
-                hint(ui, &format!("Wähle in Discord, OBS oder im Spiel als Mikrofon \"{}\".", mic.map_or("CABLE Output", |d| d.name.split(" (").next().unwrap())));
-                toggle_row(ui, &mut cfg.cable.auto, "VB-CABLE automatisch einrichten", "Benennt das Kabel nach deinem Mikro und schaltet überzählige Geräte ab. Ausschalten stellt alles zurück.");
-                if cfg.cable.auto {
-                    toggle_row(ui, &mut cfg.cable.default_mic, "Als Standard-Mikrofon in Windows", "Spiele nehmen es dann von selbst. Ohne laufendes MicTool bleibt es stumm.");
+        ui.heading(AREAS[self.area.min(AREAS.len() - 1)].1);
+        ui.add_space(4.0);
+        ScrollArea::vertical().id_salt(("einstellungen", self.area)).auto_shrink(false).show(ui, |ui| match self.area {
+            0 => {
+                card(ui, "", |ui| {
+                    let auto = |d: Option<&DevInfo>| d.map_or("nichts gefunden".to_string(), |d| short_name(&d.name).to_string());
+                    let a = format!("Automatisch ({})", auto(view.devs.main_out(&None)));
+                    device_combo(ui, "Hauptausgang", ("haupt", 0), &mut cfg.main_out, &view.devs.outputs, &a);
+                    if view.devs.main_out(&cfg.main_out).is_none() {
+                        cable_notice(ui, &self.core);
+                    } else if view.devs.main_out(&cfg.main_out).is_some_and(|d| d.cable) {
+                        hint(ui, &format!("Wähle in Discord, OBS oder im Spiel als Mikrofon \"{}\".", cable_mic(view)));
+                        toggle_row(ui, &mut cfg.cable.auto, "VB-CABLE automatisch einrichten", "Benennt das Kabel nach deinem Mikro und schaltet überzählige Geräte ab. Ausschalten stellt alles zurück.");
+                        if cfg.cable.auto {
+                            toggle_row(ui, &mut cfg.cable.default_mic, "Als Standard-Mikrofon in Windows", "Spiele nehmen es dann von selbst. Ohne laufendes MicTool bleibt es stumm.");
+                        }
+                    } else {
+                        ui.label(RichText::new("Das ist kein virtuelles Kabel. Andere Programme hören dich so nicht, und Lautsprecher können pfeifen.").small().color(ACCENT));
+                    }
+                    let a = format!("Automatisch ({})", auto(view.devs.monitor_out(&None)));
+                    device_combo(ui, "Abhörgerät", ("abhoer", 0), &mut cfg.monitor_out, &view.devs.outputs, &a);
+                    param(ui, &ParamSpec { name: "Sicherheitspuffer", unit: "ms", min: 0.0, max: 80.0, default: 10.0, log: false }, &mut cfg.safety_ms);
+                    hint(ui, "Höher stellen, wenn es knackst. Niedriger bedeutet weniger Verzögerung.");
+                });
+                card(ui, "Nicht mehr angeschlossene Mikrofone", |ui| {
+                    hint(ui, "Neue Mikrofone erscheinen von selbst links in der Liste. Alte kannst du hier entfernen.");
+                    let mut gone = None;
+                    for (k, m) in cfg.mics.iter().enumerate() {
+                        if crate::devices::find(&view.devs.inputs, &m.device).is_none() {
+                            ui.horizontal(|ui| {
+                                ui.label(short_name(&m.device.name));
+                                if ui.button("Entfernen").clicked() {
+                                    gone = Some(k);
+                                }
+                            });
+                        }
+                    }
+                    match gone {
+                        Some(k) => drop(cfg.mics.remove(k)),
+                        None if !cfg.mics.iter().any(|m| crate::devices::find(&view.devs.inputs, &m.device).is_none()) => {
+                            ui.label("Alle sind angeschlossen.");
+                        }
+                        None => {}
+                    }
+                });
+            }
+            1 => card(ui, "", |ui| {
+                self.key_row(ui, "Alle stumm", &mut cfg.mute_all_key, ("alle", 0));
+                self.key_row(ui, "Sounds stoppen", &mut cfg.stop_sounds_key, ("stopp", 0));
+                toggle_row(ui, &mut cfg.mute_beep, "Ton beim Stummschalten", "Nur du hörst ihn, tief für stumm und hoch für offen.");
+            }),
+            2 => card(ui, "", |ui| {
+                let g = &mut cfg.guard;
+                toggle_row(ui, &mut g.on, "Bescheid sagen, wenn mit dem Mikro etwas nicht stimmt", "Als Hinweis oben im Bild, auch über dem Spiel.");
+                if g.on {
+                    toggle_row(ui, &mut g.gone, "Verbindung weg", "");
+                    toggle_row(ui, &mut g.silent, "Es kommt plötzlich gar kein Ton mehr", "Nach 15 Sekunden völliger Stille, zum Beispiel wenn es am Gerät stummgeschaltet ist.");
+                    toggle_row(ui, &mut g.loud, "Dauernd übersteuert", "");
+                    toggle_row(ui, &mut g.beep, "Dazu ein Ton", "Nur du hörst ihn.");
+                    if ui.button("Ausprobieren").clicked() {
+                        self.core.send(Cmd::TryAlert);
+                    }
                 }
-            } else {
-                ui.label(RichText::new("Das ist kein virtuelles Kabel. Andere Programme hören dich so nicht, und Lautsprecher können pfeifen.").small().color(ACCENT));
-            }
-            let a = format!("Automatisch ({})", auto(view.devs.monitor_out(&None)));
-            device_combo(ui, "Abhörgerät", ("abhoer", 0), &mut cfg.monitor_out, &view.devs.outputs, &a);
-            param(ui, &ParamSpec { name: "Sicherheitspuffer", unit: "ms", min: 0.0, max: 80.0, default: 10.0, log: false }, &mut cfg.safety_ms);
-            hint(ui, "Höher stellen, wenn es knackst. Niedriger bedeutet weniger Verzögerung.");
-            section(ui, "Tasten");
-            self.key_row(ui, "Alle stumm", &mut cfg.mute_all_key, ("alle", 0));
-            self.key_row(ui, "Sounds stoppen", &mut cfg.stop_sounds_key, ("stopp", 0));
-            toggle_row(ui, &mut cfg.mute_beep, "Ton beim Stummschalten", "Nur du hörst ihn, tief für stumm und hoch für offen.");
-            section(ui, "Mikro-Wächter");
-            let g = &mut cfg.guard;
-            toggle_row(ui, &mut g.on, "Bescheid sagen, wenn mit dem Mikro etwas nicht stimmt", "Als Hinweis oben im Bild, auch über dem Spiel.");
-            if g.on {
-                toggle_row(ui, &mut g.gone, "Verbindung weg", "");
-                toggle_row(ui, &mut g.silent, "Es kommt plötzlich gar kein Ton mehr", "Nach 15 Sekunden völliger Stille, zum Beispiel wenn es am Gerät stummgeschaltet ist.");
-                toggle_row(ui, &mut g.loud, "Dauernd übersteuert", "");
-                toggle_row(ui, &mut g.beep, "Dazu ein Ton", "Nur du hörst ihn.");
-                if ui.button("Ausprobieren").clicked() {
-                    self.core.send(Cmd::TryAlert);
-                }
-            }
-            self.rules(ui, cfg);
-            section(ui, "Start");
-            if toggle_row(ui, &mut self.autostart, "Mit Windows starten", "Startet unsichtbar im Infobereich.") {
-                core::set_autostart(self.autostart);
-                self.autostart = core::autostart();
-            }
-            toggle_row(ui, &mut cfg.start_hidden, "Immer im Infobereich starten", "Auch wenn du MicTool selbst öffnest.");
-            section(ui, "Mikrofone");
-            hint(ui, "Neue Mikrofone erscheinen von selbst. Hier entfernst du welche, die nicht mehr angeschlossen sind.");
-            let mut gone = None;
-            for (k, m) in cfg.mics.iter().enumerate() {
-                if crate::devices::find(&view.devs.inputs, &m.device).is_none() {
+            }),
+            3 => card(ui, "", |ui| self.rules(ui, cfg)),
+            4 => {
+                card(ui, "Start", |ui| {
+                    if toggle_row(ui, &mut self.autostart, "Mit Windows starten", "Startet unsichtbar im Infobereich.") {
+                        core::set_autostart(self.autostart);
+                        self.autostart = core::autostart();
+                    }
+                    toggle_row(ui, &mut cfg.start_hidden, "Immer im Infobereich starten", "Auch wenn du MicTool selbst öffnest.");
+                });
+                card(ui, "Sicherung", |ui| {
                     ui.horizontal(|ui| {
-                        ui.label(short_name(&m.device.name));
-                        if ui.button("Entfernen").clicked() {
-                            gone = Some(k);
+                        if ui.button("Einstellungen sichern").clicked() {
+                            save_as(&self.core);
+                        }
+                        if ui.button("Sicherung laden").clicked() {
+                            pick(&self.core, "Sicherung laden", ("MicTool-Sicherung", &["json"]), |c, mut f| c.send(Cmd::Restore(f.swap_remove(0))));
+                        }
+                        if ui.button("Einstellungsordner öffnen").clicked() {
+                            open_url(&self.core.dir.to_string_lossy());
                         }
                     });
-                }
+                    hint(ui, "Enthält Effekte, Presets, Tasten, Profile und Soundboard. Die Audiodateien selbst sind nicht dabei.");
+                });
             }
-            if let Some(k) = gone {
-                cfg.mics.remove(k);
-            }
-            section(ui, "Sicherung");
-            ui.horizontal(|ui| {
-                if ui.button("Einstellungen sichern").clicked() {
-                    save_as(&self.core);
-                }
-                if ui.button("Sicherung laden").clicked() {
-                    pick(&self.core, "Sicherung laden", ("MicTool-Sicherung", &["json"]), |c, mut f| c.send(Cmd::Restore(f.swap_remove(0))));
-                }
-                if ui.button("Einstellungsordner öffnen").clicked() {
-                    open_url(&self.core.dir.to_string_lossy());
-                }
-            });
-            hint(ui, "Enthält Effekte, Presets, Tasten, Profile und Soundboard. Die Audiodateien selbst sind nicht dabei.");
-            self.updates(ui, cfg);
+            _ => card(ui, "", |ui| self.updates(ui, cfg)),
         });
     }
 
     fn rules(&mut self, ui: &mut Ui, cfg: &mut Config) {
-        section(ui, "Profile je Programm");
         hint(ui, "Solange das Programm läuft, gilt sein Klang für alle aktiven Mikros. Laufen mehrere, zählt das oberste.");
         let presets: Vec<String> = builtin_chains().iter().map(|(n, _)| n.to_string()).chain(cfg.chain_presets.iter().map(|p| p.name.clone())).collect();
         let mut gone = None;
@@ -1479,7 +1615,7 @@ impl App {
             ui.push_id(("regel", k), |ui| {
                 ui.horizontal(|ui| {
                     toggle(ui, &mut r.on, &r.exe);
-                    let (b, _) = ui.allocate_exact_size(vec2(170.0, 28.0), Sense::hover());
+                    let (b, _) = ui.allocate_exact_size(vec2(170.0, CONTROL), Sense::hover());
                     text_elided(ui, b.left_center(), b.width(), crate::apps::title(&r.exe), 14.0, TEXT);
                     ComboBox::from_id_salt("was").width(230.0).selected_text(act_name(&r.act)).show_ui(ui, |ui| {
                         for (k, t) in TONES.iter().enumerate() {
@@ -1538,7 +1674,6 @@ impl App {
     }
 
     fn updates(&mut self, ui: &mut Ui, cfg: &mut Config) {
-        section(ui, "Updates");
         let state = self.core.update.lock().unwrap().clone();
         let possible = update::possible();
         ui.horizontal(|ui| {
@@ -1579,7 +1714,7 @@ impl App {
 
     fn flyout_ui(&mut self, ui: &mut Ui, cfg: &mut Config, view: &View) {
         let ctx = ui.ctx().clone();
-        let frame = Frame::new().fill(BG).stroke(Stroke::new(1.0, LINE)).inner_margin(Margin::same(14));
+        let frame = Frame::new().fill(PANEL).stroke(Stroke::new(1.0, LINE)).inner_margin(Margin::same(12));
         CentralPanel::default().frame(frame).show(ui, |ui| {
             Panel::bottom("fuss").frame(Frame::new().inner_margin(Margin { top: 8, ..Default::default() })).show(ui, |ui| {
                 ui.horizontal(|ui| {
@@ -1593,9 +1728,7 @@ impl App {
                     });
                 });
             });
-            let t = if cfg.mute_all { "Alle Mikros sind stumm" } else { "Alle stummschalten" };
-            let b = egui::Button::new(RichText::new(t).color(if cfg.mute_all { ON_ACCENT } else { TEXT })).fill(if cfg.mute_all { RED } else { RAISED });
-            if ui.add_sized([ui.available_width(), 38.0], b).clicked() {
+            if mute_button(ui, cfg.mute_all, ui.available_width()) {
                 cfg.mute_all = !cfg.mute_all;
                 self.core.send(Cmd::Beep(!cfg.mute_all));
             }
@@ -1626,11 +1759,11 @@ impl App {
     }
 
     fn fly_mic(&mut self, ui: &mut Ui, cfg: &mut Config, i: usize) {
-        Frame::new().fill(PANEL).corner_radius(6.0).inner_margin(Margin::same(10)).show(ui, |ui| {
+        card(ui, "", |ui| {
             ui.push_id(cfg.mics[i].id, |ui| {
                 let m = &mut cfg.mics[i];
                 ui.horizontal(|ui| {
-                    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width() - 76.0, 28.0), Sense::hover());
+                    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width() - 80.0, CONTROL), Sense::hover());
                     text_elided(ui, r.left_center(), r.width(), short_name(&m.device.name), 14.0, TEXT);
                     if icon_button(ui, ic::HEAD, m.monitor.then_some(ACCENT), "Dich selbst hören").clicked() {
                         m.monitor = !m.monitor;
@@ -1647,8 +1780,67 @@ impl App {
                 tone_row(ui, cfg, i);
             });
         });
-        ui.add_space(2.0);
     }
+}
+
+/// Kein eingeschaltetes Mikro ist gerade zu hören
+fn silent(cfg: &Config) -> bool {
+    cfg.mute_all || cfg.mics.iter().any(|m| m.enabled) && cfg.mics.iter().all(|m| !m.enabled || m.muted)
+}
+
+fn default_sel(chain: &[FxSlot]) -> Sel {
+    chain.iter().find(|s| s.kind == FxKind::ParamEq).or(chain.first()).map_or(Sel::Input, |s| Sel::Fx(s.id))
+}
+
+/// So heißt das virtuelle Mikrofon in anderen Programmen
+fn cable_mic(view: &View) -> &str {
+    let d = view.devs.inputs.iter().find(|d| d.cable && d.name.starts_with(crate::cable::NAME));
+    d.map_or("CABLE Output", |d| d.name.split(" (").next().unwrap())
+}
+
+/// Angabe links in der Fußleiste: das Wichtige, seine Farbe und was dazu noch hilft
+fn state(cfg: &Config, view: &View, mic: Option<(usize, &StripShared)>) -> (String, egui::Color32, String) {
+    let tip = if view.devs.main_out(&cfg.main_out).is_some_and(|d| d.cable) { format!("In Discord oder OBS \"{}\" als Mikrofon wählen", cable_mic(view)) } else { String::new() };
+    if let Some((i, sh)) = mic {
+        match sh.test.load(Relaxed) {
+            _ if sh.status.load(Relaxed) == ST_WAIT => return (sh.error.lock().unwrap().clone(), RED, String::new()),
+            TEST_REC => return (format!("Aufnahme {:.0} s", sh.test_len.get()), RED, "Sprich jetzt".into()),
+            TEST_PLAY => return ("Testaufnahme läuft".into(), ACCENT, "Nur du hörst sie, dreh dabei an den Reglern".into()),
+            _ => {}
+        }
+        if cfg.mute_all || cfg.mics[i].muted {
+            return ("Mikrofon ist stumm".into(), RED, String::new());
+        }
+        if sh.talk_blocked.load(Relaxed) {
+            return ("Sprechtaste sperrt".into(), ACCENT, String::new());
+        }
+        return ("Mikrofon ist an".into(), TEXT, tip);
+    }
+    match cfg.mics.iter().filter(|m| m.enabled).count() {
+        0 => ("Kein Mikrofon eingeschaltet".into(), DIM, String::new()),
+        _ if silent(cfg) => ("Du bist stumm".into(), RED, String::new()),
+        1 => ("Mikrofon ist an".into(), TEXT, tip),
+        n => (format!("{n} Mikrofone eingeschaltet"), TEXT, tip),
+    }
+}
+
+/// Knopf der schmalen Leiste
+fn rail_button(ui: &mut Ui, sym: &str, name: &str, on: bool, bright: bool) -> bool {
+    let (r, resp) = ui.allocate_exact_size(vec2(36.0, 36.0), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, name));
+    let near = resp.hovered() || resp.has_focus();
+    let (bg, fg) = match (bright, on, near) {
+        (true, ..) => (TEXT, ON_ACCENT),
+        (_, true, _) => (HOVER, TEXT),
+        (.., true) => (RAISED, TEXT),
+        _ => (egui::Color32::TRANSPARENT, DIM),
+    };
+    ui.painter().rect_filled(r, 8.0, bg);
+    if resp.has_focus() {
+        ui.painter().rect_stroke(r, 8.0, Stroke::new(1.0, ACCENT), StrokeKind::Inside);
+    }
+    ui.painter().text(r.center(), Align2::CENTER_CENTER, sym, FontId::new(17.0, icons()), fg);
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(name).clicked()
 }
 
 fn act_name(a: &RuleAct) -> String {
@@ -1670,14 +1862,13 @@ fn progress(view: &View, id: u32) -> Option<f32> {
 
 fn device_combo(ui: &mut Ui, label: &str, salt: (&str, u32), cur: &mut Option<DevRef>, list: &[DevInfo], auto: &str) {
     ui.horizontal(|ui| {
-        let (r, _) = ui.allocate_exact_size(vec2(150.0, 28.0), Sense::hover());
-        ui.painter().text(r.left_center(), Align2::LEFT_CENTER, label, FontId::proportional(14.0), TEXT);
+        row_label(ui, label);
         let text = match cur {
             None => auto.to_string(),
             Some(d) if crate::devices::find(list, d).is_none() => format!("{} (nicht angeschlossen)", d.name),
             Some(d) => d.name.clone(),
         };
-        ComboBox::from_id_salt(salt).width(380.0).truncate().selected_text(text).show_ui(ui, |ui| {
+        ComboBox::from_id_salt(salt).width(ui.available_width().min(420.0) - 4.0).truncate().selected_text(text).show_ui(ui, |ui| {
             if ui.selectable_label(cur.is_none(), auto).clicked() {
                 *cur = None;
             }
@@ -1700,11 +1891,18 @@ fn cable_notice(ui: &mut Ui, core: &Arc<Core>) {
         Job::Restart => ("Fast fertig: Bitte starte den PC neu.", "Danach richtet MicTool alles von selbst ein."),
         Job::Failed(e) => ("Das hat nicht geklappt.", e.as_str()),
     };
-    Frame::new().fill(PANEL).stroke(Stroke::new(1.0, ACCENT)).corner_radius(6.0).inner_margin(Margin::symmetric(14, 10)).show(ui, |ui| {
+    Frame::new().fill(CARD).stroke(Stroke::new(1.0, ACCENT)).corner_radius(8.0).inner_margin(Margin::symmetric(14, 10)).show(ui, |ui| {
         ui.horizontal(|ui| {
+            let button = match job {
+                Job::Idle => 110.0,
+                Job::Failed(_) => 260.0,
+                Job::Loading | Job::Installing => 40.0,
+                Job::Restart => 0.0,
+            };
             ui.vertical(|ui| {
+                ui.set_max_width(ui.available_width() - button);
                 ui.spacing_mut().item_spacing.y = 2.0;
-                ui.label(title);
+                ui.add(egui::Label::new(title).wrap());
                 hint(ui, text);
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| match job {

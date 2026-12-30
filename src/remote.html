@@ -3,68 +3,105 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#161719">
+<meta name="theme-color" content="#0e0e10">
 <meta name="mobile-web-app-capable" content="yes">
 <title>MicTool</title>
 <style>
-:root { color-scheme: dark; --bg: #161719; --panel: #1d1f22; --raised: #282b2f; --line: #363a3f; --text: #e6e7e9; --dim: #9ea3aa; --accent: #e8a33d; --red: #e05256; }
+:root { color-scheme: dark; --bg: #0e0e10; --card: #1b1b1f; --button: #232328; --press: #2d2d33; --line: #3a3a42; --text: #ececef; --dim: #a2a2ac; --gold: #f0b525; --green: #69cfa0; --red: #f08a8a; --redbg: #5a2226; --redtext: #ffd9d9; }
 * { box-sizing: border-box; margin: 0; }
 [hidden] { display: none !important; }
-body { background: var(--bg); color: var(--text); font: 16px/1.4 system-ui, sans-serif; padding: 16px max(16px, env(safe-area-inset-right)) calc(24px + env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left)); max-width: 640px; margin: auto; }
-button { font: inherit; color: inherit; background: var(--raised); border: 0; border-radius: 10px; padding: 12px 14px; min-height: 48px; touch-action: manipulation; -webkit-tap-highlight-color: transparent; overflow-wrap: anywhere; }
-button:active { background: var(--line); }
-button:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
-#alle { width: 100%; min-height: 112px; font-size: 22px; font-weight: 600; border-radius: 14px; }
-#alle[aria-pressed=true] { background: var(--red); color: #1c0f10; }
-h2 { font-size: 15px; font-weight: 600; margin: 24px 0 8px; display: flex; justify-content: space-between; align-items: center; min-height: 48px; }
-.mikro { display: flex; width: 100%; justify-content: space-between; gap: 12px; text-align: left; background: var(--panel); margin-bottom: 8px; }
-.mikro span:last-child { color: var(--dim); flex: none; }
-.mikro[aria-pressed=true] span:last-child { color: var(--red); }
-#sounds { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 8px; }
-#sounds button { min-height: 68px; background: var(--panel); }
-#sounds [aria-pressed=true] { background: var(--accent); color: #1f1505; }
-#weg { background: #9a5b0c; border-radius: 10px; padding: 12px 14px; margin-bottom: 12px; }
+body { background: var(--bg); color: var(--text); font: 16px/24px system-ui, sans-serif; padding: 16px max(16px, env(safe-area-inset-right)) calc(24px + env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left)); max-width: 640px; margin: auto; }
+header { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; }
+h1 { font-size: 18px; line-height: 24px; font-weight: 600; }
+h2 { font-size: 16px; font-weight: 600; }
+svg { flex: none; display: block; }
+#lage { font-size: 14px; line-height: 20px; color: var(--green); }
+#lage.weg { color: var(--red); }
+button { font: inherit; color: inherit; background: var(--button); border: 0; border-radius: 8px; padding: 0 16px; min-height: 48px; cursor: pointer; touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
+button:active { background: var(--press); }
+button:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
+#alle { width: 100%; height: 136px; border: 1px solid var(--line); border-radius: 18px; background: var(--card); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; }
+#alle:active { background: var(--press); }
+#alle strong { font-size: 20px; line-height: 28px; font-weight: 600; }
+#alle span { font-size: 14px; line-height: 20px; color: var(--dim); }
+#alle[aria-pressed=true] { background: var(--redbg); border-color: #8f3a40; color: var(--redtext); }
+#alle[aria-pressed=true] span { color: inherit; }
+#mikros { display: grid; gap: 8px; margin-top: 16px; }
+.mikro { display: flex; align-items: center; gap: 12px; height: 64px; padding: 0 8px 0 16px; border-radius: 12px; background: var(--card); }
+.mikro div { flex: 1; min-width: 0; }
+.mikro span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mikro .stand { font-size: 14px; line-height: 20px; color: var(--green); }
+.mikro.stumm .stand { color: var(--red); }
+.mikro.weg .stand { color: var(--dim); }
+.mikro button { flex: none; width: 128px; font-size: 14px; padding: 0; }
+.mikro.stumm button { background: var(--redbg); color: var(--redtext); }
+#soundteil { margin-top: 16px; }
+#soundteil > div:first-child { display: flex; align-items: center; justify-content: space-between; }
+#stopp { background: transparent; color: var(--dim); font-size: 14px; padding: 0 8px; }
+#sounds { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; }
+#sounds button { height: 52px; border-radius: 12px; background: var(--card); text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#sounds button:active { background: var(--press); }
+#sounds [aria-pressed=true] { background: #3d2a0a; color: var(--gold); }
+@media (hover: hover) { button:hover { background: var(--press); } #alle[aria-pressed=true]:hover, .mikro.stumm button:hover { background: #6b2a2f; } }
 </style>
 </head>
 <body>
-<p id="weg" role="status" hidden>Keine Verbindung zu MicTool. Läuft es am PC, und bist du im selben WLAN?</p>
+<svg width="0" height="0" style="position: absolute" aria-hidden="true"><symbol id="an" viewBox="0 0 24 24"><path d="M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3ZM5 11v1a7 7 0 0 0 14 0v-1M12 19v3" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></symbol><symbol id="aus" viewBox="0 0 24 24"><path d="M4 3l16 18M9 9v3a3 3 0 0 0 4.6 2.5M15 11V6a3 3 0 0 0-5.7-1.3M5 11v1a7 7 0 0 0 11.4 5.4M19 11v1c0 .8-.1 1.500-.4 2.200M12 19v3" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></symbol></svg>
+<header>
+  <svg width="36" height="36" viewBox="0 0 256 256" aria-hidden="true"><rect width="256" height="256" rx="60" fill="#1f1809"/><path d="M54 204V64L128 148L202 64V162" fill="none" stroke="#f0b525" stroke-width="30" stroke-linecap="round" stroke-linejoin="round"/><circle cx="202" cy="204" r="15" fill="#fff"/></svg>
+  <div><h1>MicTool</h1><div id="lage" role="status">Verbinde …</div></div>
+</header>
 <main hidden>
-  <button id="alle"></button>
-  <div id="mikroteil"><h2>Mikrofone</h2><div id="mikros"></div></div>
-  <div id="soundteil"><h2>Sounds <button id="stopp">Alle stoppen</button></h2><div id="sounds"></div></div>
+  <button id="alle"><svg width="32" height="32" aria-hidden="true"><use href="#an"/></svg><strong></strong><span></span></button>
+  <div id="mikros"></div>
+  <div id="soundteil"><div><h2>Sounds</h2><button id="stopp">Alle stoppen</button></div><div id="sounds"></div></div>
 </main>
 <script>
 const base = "/" + location.pathname.split("/")[1] + "/", $ = id => document.getElementById(id);
 let last = "", busy = false, fails = 0;
 
-function row(box, list, make) {
+const el = (tag, ...kids) => { const e = document.createElement(tag); e.append(...kids); return e; };
+
+function row(box, list, fresh, make) {
   // Knöpfe wiederverwenden, damit ein Tippen nie auf einem gerade ersetzten Knopf landet
   while (box.children.length > list.length) box.lastChild.remove();
-  while (box.children.length < list.length) box.append(document.createElement("button"));
+  while (box.children.length < list.length) box.append(fresh());
   list.forEach((x, i) => make(box.children[i], x));
 }
 
 function show(s) {
-  $("alle").textContent = s.stumm ? "Alle Mikros sind stumm" : "Alle stummschalten";
-  $("alle").setAttribute("aria-pressed", s.stumm);
-  $("alle").onclick = () => send("stumm/" + (s.stumm ? "aus" : "an"));
-  $("mikroteil").hidden = !s.mikros.length;
-  row($("mikros"), s.mikros, (b, m) => {
-    b.className = "mikro";
-    const n = document.createElement("span"), z = document.createElement("span");
-    n.textContent = m.name;
-    z.textContent = m.weg ? "Nicht verbunden" : m.stumm ? "Stumm" : "An";
-    b.replaceChildren(n, z);
-    b.setAttribute("aria-pressed", m.stumm);
+  const a = $("alle"), alone = s.mikros.length === 1;
+  // Alle offen geschaltet, aber jedes für sich stumm: auch dann hört dich niemand
+  const single = !s.stumm && s.mikros.length > 0 && s.mikros.every(m => m.stumm);
+  a.querySelector("use").setAttribute("href", s.stumm || single ? "#aus" : "#an");
+  a.querySelector("strong").textContent = s.stumm ? "Stumm" : single ? "Einzeln stumm" : alone ? "Mikrofon an" : "Mikrofone an";
+  a.querySelector("span").textContent = s.stumm ? "Tippen zum Freigeben" : single ? "Unten wieder freigeben" : "Tippen zum Stummschalten";
+  a.setAttribute("aria-pressed", s.stumm);
+  a.onclick = () => send("stumm/" + (s.stumm ? "aus" : "an"));
+  row($("mikros"), s.mikros, () => el("div", el("div", el("span"), el("span")), el("button")), (r, m) => {
+    const [name, state] = r.firstChild.children, b = r.lastChild, quiet = s.stumm || m.stumm;
+    r.className = "mikro" + (m.weg ? " weg" : quiet ? " stumm" : "");
+    name.textContent = m.name;
+    state.className = "stand";
+    state.textContent = m.weg ? "Nicht verbunden" : quiet ? "Stumm" : "An";
+    // Sind alle stumm, hilft nur der große Knopf
+    b.style.visibility = s.stumm && !m.stumm ? "hidden" : "";
+    b.textContent = m.stumm ? "Freigeben" : "Stummschalten";
+    b.setAttribute("aria-label", m.name + " " + (m.stumm ? "freigeben" : "stummschalten"));
     b.onclick = () => send("mikro/" + m.id + "/" + (m.stumm ? "aus" : "an"));
   });
   $("soundteil").hidden = !s.sounds.length;
-  row($("sounds"), s.sounds, (b, x) => {
+  row($("sounds"), s.sounds, () => el("button"), (b, x) => {
     b.textContent = x.name;
     b.setAttribute("aria-pressed", x.an);
     b.onclick = () => send((x.an ? "stopp/" : "sound/") + x.id);
   });
   document.querySelector("main").hidden = false;
+}
+
+function link(ok) {
+  $("lage").className = ok ? "" : "weg";
+  $("lage").textContent = ok ? "Mit dem PC verbunden" : "Keine Verbindung. Läuft MicTool, und bist du im selben WLAN?";
 }
 
 function call(path, method) {
@@ -81,14 +118,14 @@ async function load() {
   try {
     const t = await call("stand", "GET");
     fails = 0;
-    $("weg").hidden = true;
+    link(true);
     if (t !== last) { last = t; show(JSON.parse(t)); }
-  } catch { if (++fails > 1) $("weg").hidden = false; }
+  } catch { if (++fails > 1) link(false); }
   busy = false;
 }
 
 async function send(path) {
-  try { await call(path, "POST"); } catch { $("weg").hidden = false; }
+  try { await call(path, "POST"); } catch { link(false); }
   load();
   setTimeout(load, 300);
 }

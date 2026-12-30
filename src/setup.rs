@@ -468,7 +468,7 @@ pub fn analyse(t: &Takes) -> Result<Outcome, String> {
         .iter()
         .zip(["Bass", "Wärme", "Mitten", "Präsenz", "Höhen"])
         .filter(|(b, _)| b.gain.abs() >= 1.0)
-        .map(|(b, n)| format!("{n} {:+.1} dB", b.gain))
+        .map(|(b, n)| crate::widgets::de(format!("{n} {:+.1} dB", b.gain)))
         .collect();
     notes.push(if what.is_empty() { "Dein Mikro klingt schon ausgewogen, der EQ bleibt fast neutral.".into() } else { format!("EQ für klare Sprache: {}.", what.join(", ")) });
     chain.push(gain.clone());

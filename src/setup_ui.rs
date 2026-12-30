@@ -199,7 +199,7 @@ impl Wizard {
         self.tick(core, cfg, i, sh);
         ui.add_space(4.0);
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Auto-Einrichtung").family(bold()).size(17.0));
+            ui.heading("Auto-Einrichtung");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 (!matches!(self.phase, Phase::Done(_)) && ui.button("Abbrechen").clicked()).then(|| self.cancel(core, cfg))
             })
@@ -253,12 +253,12 @@ impl Wizard {
                 let (r, resp) = ui.allocate_exact_size(vec2(w, 120.0), Sense::click());
                 resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, rec, "Klickfeld"));
                 self.clicks += (resp.clicked() || resp.secondary_clicked()) as u32;
-                ui.painter().rect_filled(r, 6.0, if resp.is_pointer_button_down_on() { HOVER } else { PANEL });
+                ui.painter().rect_filled(r, 6.0, if resp.is_pointer_button_down_on() { HOVER } else { CARD });
                 let t = if rec { format!("{} Klicks", self.clicks) } else { "Hier klicken".into() };
                 ui.painter().text(r.center(), Align2::CENTER_CENTER, t, FontId::proportional(16.0), if rec { TEXT } else { DIM });
             }
             3..=5 => {
-                Frame::new().fill(PANEL).corner_radius(6.0).inner_margin(Margin::same(16)).show(ui, |ui| {
+                Frame::new().fill(CARD).corner_radius(6.0).inner_margin(Margin::same(16)).show(ui, |ui| {
                     ui.set_width(w - 32.0);
                     ui.label(RichText::new([TEXT_READ, TEXT_WHISPER, TEXT_LOUD][self.step - 3]).size(18.0).line_height(Some(28.0)));
                 });
@@ -371,11 +371,12 @@ impl Wizard {
         tone_row(ui, cfg, i);
         tone_sliders(ui, cfg, i);
 
-        let foot = 46.0;
+        let foot = 52.0;
         let h = (ui.available_height() - foot).max(120.0);
         ScrollArea::vertical().max_height(h).min_scrolled_height(h).auto_shrink(false).show(ui, |ui| {
             section(ui, "Gemessen");
-            egui::Grid::new("messwerte").num_columns(3).spacing([28.0, 6.0]).show(ui, |ui| {
+            egui::Grid::new("messwerte").num_columns(3).min_row_height(20.0).spacing([28.0, 6.0]).show(ui, |ui| {
+                ui.spacing_mut().interact_size.y = 20.0;
                 let dim = |t: &str| RichText::new(t).small().color(DIM);
                 ui.label("");
                 ui.label(dim("Vorher"));
@@ -387,8 +388,8 @@ impl Wizard {
                     ("Raumrauschen", softer(a.noise), softer(b.noise), b.noise > a.noise + 1.0),
                     ("Tastatur", softer(a.keys), softer(b.keys), b.keys > a.keys + 1.0),
                     ("Mausklicks", softer(a.mouse), softer(b.mouse), b.mouse > a.mouse + 1.0),
-                    ("Lautstärke", format!("{:.0} dB", a.level), format!("{:.0} dB", b.level), (b.level - setup::TARGET).abs() < (a.level - setup::TARGET).abs()),
-                    ("Abweichung vom Zielklang", format!("{:.1} dB", a.tone), format!("{:.1} dB", b.tone), b.tone < a.tone),
+                    ("Lautstärke", de(format!("{:.0} dB", a.level)), de(format!("{:.0} dB", b.level)), (b.level - setup::TARGET).abs() < (a.level - setup::TARGET).abs()),
+                    ("Abweichung vom Zielklang", de(format!("{:.1} dB", a.tone)), de(format!("{:.1} dB", b.tone)), b.tone < a.tone),
                 ] {
                     ui.label(n);
                     ui.label(RichText::new(x).color(DIM));

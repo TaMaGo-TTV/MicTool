@@ -25,7 +25,7 @@ Knopf oben beim Mikro. Sechs kurze Aufnahmen (Stille, Tippen, Mausklicks, Vorles
 
 ## Klang
 
-Neutral, Bass, Warm, Klar, V-Shape, Radio, Podcast, Luftig oder Kräftig: ein Klick über der Effektkette, im Schnellzugriff oder am Ende der Auto-Einrichtung. Die Profile ändern nur den Klang, die Sprache bleibt gleich laut. Stärke und Lautstärke lassen sich im Effekt "Klangprofil" regeln.
+Neutral, Bass, Warm, Klar, V-Shape, Radio, Podcast, Luftig oder Kräftig: ein Klick im Überblick des Mikros, im Schnellzugriff oder am Ende der Auto-Einrichtung. Die Profile ändern nur den Klang, die Sprache bleibt gleich laut. Stärke und Lautstärke lassen sich im Effekt "Klangprofil" regeln.
 
 **Flüstern:** Der "Flüsterschutz" in der Rauschunterdrückung lässt anhaltendes leises Sprechen durch, kurze Geräusche wie Tippen nicht. Höher heißt empfindlicher, 0 schaltet ihn ab.
 
@@ -64,9 +64,11 @@ Unter Einstellungen einem Programm ein Klangprofil oder Preset zuordnen. Es gilt
 
 - **Linksklick aufs Tray-Symbol:** Schnellzugriff (stumm, Effekte, Sounds). **Doppelklick:** großes Fenster. **Rechtsklick:** Menü.
 - **Fenster schließen** beendet nur die Oberfläche. Audio und Tasten laufen weiter. Beenden geht über Tray-Menü oder Schnellzugriff.
-- **Testaufnahme** (runder Knopf oben): kurz sprechen, dann läuft die Aufnahme in Schleife durch die Kette, während du an den Reglern drehst. Nur du hörst sie.
+- **Stummschalten:** auf "An" neben dem Mikro klicken oder unten rechts "Alle stummschalten". Solange dich niemand hört, ist das M oben links rot.
+- **Überblick und Effekt:** Der Überblick zeigt Pegel, Klang und Equalizer. Ein Klick auf einen Effekt in der Liste öffnet seine Regler.
+- **Testaufnahme** (runder Knopf unten): kurz sprechen, dann läuft die Aufnahme in Schleife durch die Kette, während du an den Reglern drehst. Nur du hörst sie.
 - **Presets** enthalten nur die Effektkette, nicht Tasten oder Ausgang.
-- Effekte am Griff links ziehen, um die Reihenfolge zu ändern.
+- Effekte am Griff rechts ziehen, um die Reihenfolge zu ändern.
 - Doppelklick auf einen Reglernamen stellt den Standardwert wieder her.
 
 ## Effekte
