@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- versionCode hier und APP_VERSION in src/remote.rs müssen gleich sein, ein Test prüft das -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="de.mictool.app" android:versionCode="1" android:versionName="1.0">
+    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="36" />
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+
+    <!-- Unverschlüsselt, weil der PC im Heimnetz kein Zertifikat haben kann. Pc.java lässt nur Heimnetz-Adressen zu. -->
+    <application android:label="MicTool" android:icon="@mipmap/ic_launcher" android:theme="@style/App"
+        android:allowBackup="false" android:usesCleartextTraffic="true" android:supportsRtl="false">
+        <activity android:name=".Main" android:exported="true" android:launchMode="singleTask"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|uiMode">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE_PREFERENCES" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="mictool" android:host="pc" />
+            </intent-filter>
+        </activity>
+        <service android:name=".Kachel" android:exported="true" android:label="MicTool" android:icon="@drawable/ic_mic"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+            <meta-data android:name="android.service.quicksettings.TOGGLEABLE_TILE" android:value="true" />
+        </service>
+        <service android:name=".Dienst" android:exported="false" android:foregroundServiceType="connectedDevice" />
+    </application>
+</manifest>

@@ -1355,7 +1355,7 @@ impl App {
                 ui.label(RichText::new(e).color(RED));
             }
             card(ui, "Handy", |ui| {
-            if toggle_row(ui, &mut cfg.remote.phone, "Mit dem Handy steuern", "Über dein WLAN, ohne App und ohne Internet.") && cfg.remote.phone_key.is_empty() {
+            if toggle_row(ui, &mut cfg.remote.phone, "Mit dem Handy steuern", "Über dein WLAN, im Browser oder mit der Android-App.") && cfg.remote.phone_key.is_empty() {
                 cfg.remote.phone_key = remote::new_key().unwrap_or_default();
                 cfg.remote.phone &= !cfg.remote.phone_key.is_empty();
             }
@@ -1385,6 +1385,7 @@ impl App {
                             ui.label("1. Handy ins selbe WLAN wie den PC bringen.");
                             ui.label("2. Diesen Code mit der Kamera scannen und den Link öffnen.");
                             ui.label("3. Fragt Windows nach der Firewall, den Zugriff zulassen.");
+                            ui.label("4. Android: Die App gibt es auf der Seite unter „App nutzen“.");
                             ui.add_space(4.0);
                             hint(ui, "Wer den Code hat und in deinem WLAN ist, kann mitsteuern. Zeig ihn also nicht im Stream.");
                             if st.addrs.len() > 1 {

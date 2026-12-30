@@ -52,6 +52,7 @@ Meldet sich oben im Bild und mit einem Ton nur für dich, wenn ein laufendes Mik
 Ab Werk aus. MicTool öffnet dafür einen kleinen Webserver auf Port 47370.
 
 - **Handy:** Code scannen, dann lassen sich im Browser Mikros stummschalten und Sounds abspielen. Handy und PC müssen im selben Netz sein, beim ersten Mal fragt die Windows-Firewall.
+- **Android-App:** Auf der Handy-Webseite "App nutzen" antippen, laden, installieren und "Mit der App verbinden" wählen. Die App kommt direkt vom PC (45 KB, ab Android 8). Sie hat zusätzlich eine Kachel für die Schnelleinstellungen und einen Stummknopf auf dem Sperrbildschirm.
 - **Stream Deck:** Aktion "Website" mit einer der angezeigten Adressen, im Hintergrund aufgerufen. Alternativ die Aktion "Hotkey" mit einer in MicTool belegten Taste. Mit `/an` oder `/aus` hinter `stumm` und `mikro/<Nr>` wird fest geschaltet statt umgeschaltet.
 
 Jede Adresse enthält einen zufälligen Schlüssel. Der des Stream Decks gilt nur auf diesem PC, der des Handys nur im Heimnetz und lässt sich jederzeit erneuern. Die Verbindung ist nicht verschlüsselt, also nichts für ein fremdes WLAN. In Sicherungen stehen die Schlüssel nicht.
@@ -92,6 +93,7 @@ MicTool lädt neue Versionen im Hintergrund, prüft die Prüfsumme und spielt si
 ```powershell
 cargo test
 installer\bauen.ps1      # baut Programm und Installer, braucht Inno Setup 6
+android\bauen.ps1        # baut die Android-App neu, was sie braucht, steht oben in der Datei
 ```
 
 | Datei | Aufgabe |
@@ -107,11 +109,14 @@ installer\bauen.ps1      # baut Programm und Installer, braucht Inno Setup 6
 | `overlay.rs`, `guard.rs` | Anzeigen über allen Fenstern, Mikro-Wächter |
 | `sound.rs` | Soundboard-Dateien laden und zuschneiden |
 | `remote.rs`, `remote.html` | Fernbedienung für Handy und Stream Deck |
+| `android/` | Android-App: Quellen, Bauskript und die fertige `MicTool.apk`, die im Programm steckt |
 | `vst.rs` | VST2-Host |
 | `hotkeys.rs`, `tray.rs` | Globale Tasten, Infobereich |
 | `ui.rs`, `widgets.rs` | Oberfläche (egui) |
 
 `cargo run --release --example einrichten -- sprache.wav` prüft die Auto-Einrichtung ohne Mikro. `cargo run --example live` öffnet alle echten Mikros und zeigt Pegel, CPU und Aussetzer (vorher `MICTOOL_DIR` auf einen Testordner setzen). `tests/vst.rs` prüft mit `MICTOOL_TEST_VST` ein echtes Plugin.
+
+Neue Fassung der Android-App: `versionCode` im Manifest und `APP_VERSION` in `remote.rs` erhöhen, `android\bauen.ps1` laufen lassen und die APK mit einchecken. Der Signaturschlüssel liegt nur auf dem Bau-PC in `%USERPROFILE%\MicTool-App-Schluessel`.
 
 ## Herkunft und Lizenzen
 

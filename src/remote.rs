@@ -13,6 +13,10 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 const PAGE: &str = include_str!("remote.html");
+/// Fertige Android-App, gebaut mit android/bauen.ps1
+const APP: &[u8] = include_bytes!("../android/MicTool.apk");
+/// versionCode der App. Ist er höher als der auf dem Handy, bietet die App dort die neue Fassung an.
+const APP_VERSION: u32 = 1;
 const MAX_CLIENTS: usize = 24;
 
 /// Für die Oberfläche
@@ -35,6 +39,7 @@ pub fn new_key() -> Option<String> {
 enum Route {
     Page,
     State,
+    App,
     /// None = umschalten
     MuteAll(Option<bool>),
     Mute(u32, Option<bool>),
@@ -66,6 +71,7 @@ fn route(cfg: &RemoteCfg, method: &str, path: &str, from: IpAddr) -> Option<Rout
     let r = match rest[..] {
         [] if phone && get => return Some(Route::Page),
         ["stand"] if phone && get => return Some(Route::State),
+        ["app"] if phone && get => return Some(Route::App),
         ["stumm", ref t @ ..] if t.len() < 2 => Route::MuteAll(to(t.first())?),
         ["mikro", id, ref t @ ..] if t.len() < 2 => Route::Mute(id.parse().ok()?, to(t.first())?),
         ["sound", id] => Route::Sound(id.parse().ok()?),
@@ -91,17 +97,19 @@ fn state(core: &Core) -> String {
     let gone = |id: u32| core.strip(id).is_none_or(|s| s.status.load(Relaxed) == ST_WAIT);
     let mics: Vec<_> = cfg.mics.iter().filter(|m| m.enabled).map(|m| serde_json::json!({"id": m.id, "name": short_name(&m.device.name), "stumm": m.muted, "weg": gone(m.id)})).collect();
     let sounds: Vec<_> = cfg.sounds.iter().map(|s| serde_json::json!({"id": s.id, "name": s.name, "an": playing(s.id)})).collect();
-    serde_json::json!({"stumm": cfg.mute_all, "mikros": mics, "sounds": sounds}).to_string()
+    serde_json::json!({"app": APP_VERSION, "stumm": cfg.mute_all, "mikros": mics, "sounds": sounds}).to_string()
 }
 
-fn answer(core: &Core, r: Option<Route>) -> (&'static str, &'static str, String) {
-    let done = ("204 No Content", "text/plain", String::new());
+fn answer(core: &Core, r: Option<Route>) -> (&'static str, &'static str, Vec<u8>) {
+    let done = ("204 No Content", "text/plain", vec![]);
     match r {
         Some(Route::Page) => ("200 OK", "text/html; charset=utf-8", PAGE.into()),
         Some(Route::State) => {
             *core.remote_seen.lock().unwrap() = Some(Instant::now());
-            ("200 OK", "application/json", state(core))
+            ("200 OK", "application/json", state(core).into())
         }
+        // Der Dateiname steht im Typ, sonst hieße die Datei beim Laden nur "app"
+        Some(Route::App) => ("200 OK", "application/vnd.android.package-archive\r\nContent-Disposition: attachment; filename=\"MicTool.apk\"", APP.into()),
         Some(Route::MuteAll(to)) => {
             core.set_mute_all(to);
             done
@@ -151,7 +159,7 @@ fn handle(core: &Core, mut s: TcpStream, from: IpAddr) {
         "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nContent-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'\r\n\r\n",
         body.len()
     );
-    let _ = s.write_all(head.as_bytes()).and_then(|_| s.write_all(body.as_bytes()));
+    let _ = s.write_all(head.as_bytes()).and_then(|_| s.write_all(&body));
 }
 
 /// Port und ob andere Geräte im Netz ihn erreichen
@@ -284,6 +292,8 @@ mod tests {
         let go = |m: &str, path: String, ip| route(&c, m, &path, ip);
         assert_eq!(go("GET", format!("{p}/"), HOME), Some(Route::Page));
         assert_eq!(go("GET", format!("{p}/stand?x=1"), HOME), Some(Route::State));
+        assert_eq!(go("GET", format!("{p}/app"), HOME), Some(Route::App));
+        assert_eq!(go("GET", format!("{d}/app"), PC), None);
         assert_eq!(go("POST", format!("{p}/stumm"), HOME), Some(Route::MuteAll(None)));
         assert_eq!(go("POST", format!("{p}/mikro/3/aus"), HOME), Some(Route::Mute(3, Some(false))));
         assert_eq!(go("POST", format!("{p}/stopp/7"), HOME), Some(Route::Stop(Some(7))));
@@ -315,6 +325,12 @@ mod tests {
         c.sanitize();
         assert!(!c.remote.phone && c.remote.deck);
         assert!(c.for_backup().remote.deck_key.is_empty(), "Schlüssel bleiben aus der Sicherung");
+    }
+
+    #[test]
+    fn app_matches_its_version() {
+        assert!(include_str!("../android/AndroidManifest.xml").contains(&format!("android:versionCode=\"{APP_VERSION}\"")));
+        assert!(APP.starts_with(b"PK"));
     }
 
     #[test]
