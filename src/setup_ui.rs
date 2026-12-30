@@ -138,7 +138,11 @@ impl Wizard {
                     core.capturing_key.store(false, Relaxed);
                     let quiet = if self.step == 0 { &x } else { &self.takes.quiet };
                     match setup::check(self.step, &x, quiet) {
-                        Err(e) => self.phase = Phase::Ready(Some(e)),
+                        Err(e) => {
+                            // Aufheben, falls der Nutzer sie trotzdem verwenden will
+                            *self.take() = x;
+                            self.phase = Phase::Ready(Some(e));
+                        }
                         Ok(s) => {
                             self.done[self.step] = Some(s);
                             *self.take() = x;
@@ -262,6 +266,7 @@ impl Wizard {
                 if let Some(e) = err {
                     ui.label(RichText::new(e).color(ACCENT));
                 }
+                let failed = err.is_some();
                 let ok = sh.status.load(Relaxed) == ST_RUN;
                 ui.horizontal(|ui| {
                     if ui.add_enabled_ui(ok, |ui| accent_button(ui, &format!("Aufnahme starten ({:.0} s)", s.secs))).inner.clicked() {
@@ -273,6 +278,11 @@ impl Wizard {
                     if self.step > 0 && ui.button("Letzte wiederholen").clicked() {
                         self.step -= 1;
                         self.done[self.step] = None;
+                        self.phase = Phase::Ready(None);
+                    }
+                    if self.step == 0 && failed && self.takes.quiet.len() as f32 >= s.secs * SR - 1.0 && ui.button("Trotzdem verwenden").on_hover_text("Wenn es bei dir nicht leiser wird").clicked() {
+                        self.done[0] = Some("mit Geräuschen".into());
+                        self.step = 1;
                         self.phase = Phase::Ready(None);
                     }
                     if self.step == WHISPER && ui.button("Überspringen").on_hover_text("Wenn du nie flüsterst, wird dafür strenger gefiltert").clicked() {

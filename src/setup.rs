@@ -68,16 +68,33 @@ fn active(read: &[f32], noise: f32) -> Vec<bool> {
     f.iter().map(|d| *d > thr).collect()
 }
 
+/// Leiser als das ist unhörbar. Mikros mit eigenem Noise Gate liefern in Pausen gar nichts,
+/// jedes bisschen Restrauschen sähe dagegen sonst wie ein lautes Geräusch aus.
+const INAUDIBLE: f32 = -80.0;
+/// Ab hier stört ein Geräusch bei der Stille-Aufnahme
+const NOTICEABLE: f32 = -58.0;
+
+fn room(quiet: &[f32]) -> f32 {
+    pct(&frames(quiet), 0.5).max(INAUDIBLE)
+}
+
+/// Schaltet das Mikro (oder sein Treiber) in Pausen selbst stumm?
+fn gates_itself(quiet: &[f32]) -> bool {
+    pct(&frames(quiet), 0.2) < -95.0
+}
+
 /// Sofort-Prüfung eines Schritts. Err = bitte wiederholen.
 pub fn check(step: usize, x: &[f32], quiet: &[f32]) -> Result<String, String> {
     let f = frames(x);
-    if f.iter().all(|d| *d < -100.0) {
+    // Stille darf still sein. Ob das Mikro überhaupt geht, zeigt sich beim Sprechen.
+    if step >= 3 && f.iter().all(|d| *d < -100.0) {
         return Err("Vom Mikrofon kommt kein Ton. Ist es am Gerät stummgeschaltet?".into());
     }
-    let noise = pct(&frames(quiet), 0.5);
+    let noise = room(quiet);
     match step {
-        0 if pct(&f, 0.97) - pct(&f, 0.5) > 14.0 => Err("Dabei war etwas zu hören. Bitte noch einmal ganz still sein.".into()),
-        0 => Ok(format!("Grundrauschen {:.0} dB", pct(&f, 0.5))),
+        0 if pct(&f, 0.97) > (room(x) + 14.0).max(NOTICEABLE) => Err("Dabei war etwas zu hören. Bitte noch einmal ganz still sein.".into()),
+        0 if room(x) <= INAUDIBLE => Ok("Völlig still".into()),
+        0 => Ok(format!("Grundrauschen {:.0} dB", room(x))),
         1 | 2 if bursts(x) < noise + 4.0 => Ok("Kaum zu hören, sehr gut".into()),
         1 | 2 => Ok(format!("{:.0} dB über dem Raum", bursts(x) - noise)),
         4 => {
@@ -341,7 +358,7 @@ pub fn analyse(t: &Takes) -> Result<Outcome, String> {
             check(i, x, &t.quiet)?;
         }
     }
-    let floor = pct(&frames(&t.quiet), 0.5);
+    let floor = room(&t.quiet);
     let act = active(&t.read, floor);
     let w = trust(&t.read, &act, &t.quiet);
     let mut before = measure(&t.quiet, &t.keys, &t.mouse, &t.read, &act, &w);
@@ -488,6 +505,9 @@ pub fn analyse(t: &Takes) -> Result<Outcome, String> {
     } else if top < -30.0 {
         tips.push("Dein Mikro ist sehr leise eingestellt. Mit höherem Windows-Mikrofonpegel rauscht es weniger.".into());
     }
+    if gates_itself(&t.quiet) {
+        tips.push("Dein Mikro schaltet in Pausen selbst stumm und kann dabei Leises und Geflüstertes abschneiden, bevor MicTool es bekommt. Schalte dieses Noise Gate in der Software des Herstellers aus, MicTool übernimmt das.".into());
+    }
     if before.noise < 20.0 {
         tips.push("Dein Raum ist recht laut. Ein geschlossenes Fenster oder ein leiserer Lüfter hilft mehr als jeder Filter.".into());
     }
@@ -572,7 +592,13 @@ mod tests {
         assert!((lo - 120.0).abs() < 4.0 && (mid - 120.0).abs() < 4.0, "{lo} {mid}");
         let q = noise(96_000, 0.001);
         assert!(check(0, &q, &q).is_ok());
-        assert!(check(0, &[0.0; 96_000], &q).is_err());
+        assert!(check(3, &[0.0; 96_000], &q).is_err());
+        // Mikro mit eigenem Gate: Stille ist digital null, ab und zu kommt unhörbares Rauschen durch
+        let zero = vec![0.0; 96_000];
+        assert!(check(0, &zero, &zero).is_ok() && check(1, &zero, &zero).is_ok());
+        let mut gated = zero;
+        gated[30_000..45_000].copy_from_slice(&noise(15_000, 0.0002));
+        assert!(check(0, &gated, &gated).is_ok() && gates_itself(&gated) && !gates_itself(&q));
         assert!(check(3, &q, &q).is_err());
         let mut loud = q.clone();
         loud[40_000..50_000].iter_mut().for_each(|v| *v *= 100.0);
