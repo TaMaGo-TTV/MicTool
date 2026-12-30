@@ -4,7 +4,7 @@
 use crate::devices::DevList;
 use crate::dsp::{self, Fx, SR, db_to_lin};
 use crate::model::{ChannelPick, Config, FxKind, FxSlot, MicCfg};
-use crate::sound::Clip;
+use crate::sound::{Clip, Cut};
 use crate::vst::VstHost;
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use rtrb::{Consumer, Producer, RingBuffer};
@@ -84,6 +84,9 @@ pub struct StripShared {
     pub status: AtomicU8,
     pub error: Mutex<String>,
     pub in_peak: AtomicF32,
+    /// Dasselbe noch einmal für den Mikro-Wächter: `in_peak` leert die Oberfläche
+    pub watch_peak: AtomicF32,
+    pub watch_clip: AtomicBool,
     pub out_peak: AtomicF32,
     pub muted: AtomicBool,
     /// Was trotz Stummschaltung hereinkommt, nach den Effekten: für "Du bist stumm!"
@@ -204,7 +207,13 @@ impl Processor {
     fn run(&mut self, buf: &mut [f32]) {
         self.poll();
         let sh = self.sh.clone();
-        sh.in_peak.raise(peak(buf));
+        let top = peak(buf);
+        sh.in_peak.raise(top);
+        sh.watch_peak.raise(top);
+        // Ein einzelner Ausreißer ist noch kein Übersteuern
+        if top >= 0.985 && buf.iter().filter(|v| v.abs() >= 0.985).count() >= 3 {
+            sh.watch_clip.store(true, Relaxed);
+        }
 
         // Testaufnahme: Rohsignal aufnehmen und danach in Schleife durch die Kette schicken
         let test = sh.test.load(Relaxed);
@@ -391,7 +400,7 @@ impl Source {
 pub enum SinkMsg {
     Add(Source),
     Remove(u32),
-    Play { id: u32, clip: Arc<Clip>, gain: f32, looped: bool, monitor: bool },
+    Play { id: u32, clip: Arc<Clip>, cut: Cut, gain: f32, looped: bool, monitor: bool },
     Stop(u32),
     StopAll,
 }
@@ -411,6 +420,7 @@ pub struct SinkShared {
 struct Playing {
     id: u32,
     clip: Arc<Clip>,
+    cut: Cut,
     pos: usize,
     gain: f32,
     looped: bool,
@@ -438,9 +448,9 @@ impl Mixer {
             match m {
                 SinkMsg::Add(s) => self.sources.push(s),
                 SinkMsg::Remove(id) => self.sources.retain(|s| s.id != id),
-                SinkMsg::Play { id, clip, gain, looped, .. } => {
+                SinkMsg::Play { id, clip, cut, gain, looped, .. } => {
                     self.voices.iter_mut().filter(|v| v.id == id).for_each(|v| v.stopping = true);
-                    self.voices.push(Playing { id, clip, pos: 0, gain, looped, fade: 1.0, stopping: false });
+                    self.voices.push(Playing { id, clip, cut, pos: cut.from, gain, looped, fade: 1.0, stopping: false });
                 }
                 SinkMsg::Stop(id) => self.voices.iter_mut().filter(|v| v.id == id).for_each(|v| v.stopping = true),
                 SinkMsg::StopAll => self.voices.iter_mut().for_each(|v| v.stopping = true),
@@ -461,11 +471,10 @@ impl Mixer {
         }
         let sg = self.sh.sounds_gain.get();
         for v in &mut self.voices {
-            let frames = v.clip.frames();
             for o in out.chunks_exact_mut(2) {
-                if v.pos >= frames {
-                    if v.looped && frames > 0 {
-                        v.pos = 0;
+                if v.pos >= v.cut.to {
+                    if v.looped && v.cut.to > v.cut.from {
+                        v.pos = v.cut.from;
                     } else {
                         v.fade = 0.0;
                         break;
@@ -478,7 +487,7 @@ impl Mixer {
                     }
                 }
                 let (l, r) = v.clip.frame(v.pos);
-                let g = v.gain * sg * v.fade;
+                let g = v.gain * sg * v.fade * v.cut.gain(v.pos);
                 o[0] += l * g;
                 o[1] += r * g;
                 v.pos += 1;
@@ -487,7 +496,7 @@ impl Mixer {
         self.voices.retain(|v| v.fade > 0.0);
         if let Ok(mut p) = self.sh.playing.try_lock() {
             p.clear();
-            p.extend(self.voices.iter().filter(|v| !v.stopping).map(|v| (v.id, v.pos as f32 / v.clip.frames().max(1) as f32)));
+            p.extend(self.voices.iter().filter(|v| !v.stopping).map(|v| (v.id, v.cut.progress(v.pos))));
         }
         for x in out.iter_mut() {
             *x = soft_clip(*x);
@@ -1019,7 +1028,7 @@ impl Engine {
 
     /// Spielt einen Sound auf Hauptausgang und Abhöre.
     /// Gibt true zurück, wenn dafür erst ein Ausgang geöffnet werden muss (dann `apply` und erneut rufen).
-    pub fn play(&mut self, id: u32, clip: &Arc<Clip>, gain: f32, looped: bool, only_monitor: bool) -> bool {
+    pub fn play(&mut self, id: u32, clip: &Arc<Clip>, cut: Cut, gain: f32, looped: bool, only_monitor: bool) -> bool {
         let mut targets = vec![];
         if !only_monitor {
             targets.extend(self.main_id.clone().map(|k| (k, false)));
@@ -1039,7 +1048,7 @@ impl Engine {
             return true;
         }
         for (k, monitor) in targets {
-            let _ = self.sinks[&k].tx.send(SinkMsg::Play { id, clip: clip.clone(), gain, looped, monitor });
+            let _ = self.sinks[&k].tx.send(SinkMsg::Play { id, clip: clip.clone(), cut, gain, looped, monitor });
         }
         false
     }
@@ -1227,7 +1236,7 @@ mod tests {
         let (tx, rx) = unbounded();
         let mut m = Mixer::new(sh.clone(), rx);
         let clip = Arc::new(Clip::from_f32(&vec![0.25; 9600 * 2]));
-        tx.send(SinkMsg::Play { id: 5, clip: clip.clone(), gain: 1.0, looped: false, monitor: false }).unwrap();
+        tx.send(SinkMsg::Play { id: 5, clip: clip.clone(), cut: Cut::whole(&clip), gain: 1.0, looped: false, monitor: false }).unwrap();
         let mut out = vec![0.0; 960];
         m.render(&mut out);
         assert!((out[100] - 0.25).abs() < 1e-3);
@@ -1236,7 +1245,7 @@ mod tests {
             m.render(&mut out);
         }
         assert!(sh.playing.lock().unwrap().is_empty() && out[0] == 0.0);
-        tx.send(SinkMsg::Play { id: 5, clip, gain: 1.0, looped: true, monitor: false }).unwrap();
+        tx.send(SinkMsg::Play { id: 5, cut: Cut { from: 4800, to: 5200, fade_in: 0, fade_out: 0 }, clip, gain: 1.0, looped: true, monitor: false }).unwrap();
         for _ in 0..50 {
             m.render(&mut out);
         }

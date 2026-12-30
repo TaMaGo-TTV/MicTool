@@ -84,6 +84,7 @@ proc-macro2 1.0.113: MIT OR Apache-2.0
 profiling 1.0.18: MIT OR Apache-2.0
 pxfm 0.2.5: BSD-3-Clause OR Apache-2.0
 quote 1.0.47: MIT OR Apache-2.0
+qrcodegen 1.8.0: MIT
 raw-window-handle 0.6.2: MIT OR Apache-2.0 OR Zlib
 read-fonts 0.46.0: MIT OR Apache-2.0
 realfft 3.5.1: MIT
@@ -6518,3 +6519,29 @@ freely, subject to the following restrictions:
    misrepresented as being the original software.
 
 3. This notice may not be removed or altered from any source distribution.
+
+
+==============================================================================
+qrcodegen
+==============================================================================
+
+QR Code generator library (Rust)
+
+Copyright (c) Project Nayuki. (MIT License)
+https://www.nayuki.io/page/qr-code-generator-library
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of
+this software and associated documentation files (the "Software"), to deal in
+the Software without restriction, including without limitation the rights to
+use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software is furnished to do so,
+subject to the following conditions:
+- The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+- The Software is provided "as is", without warranty of any kind, express or
+implied, including but not limited to the warranties of merchantability,
+fitness for a particular purpose and noninfringement. In no event shall the
+authors or copyright holders be liable for any claim, damages or other
+liability, whether in an action of contract, tort or otherwise, arising from,
+out of or in connection with the Software or the use or other dealings in the
+Software.

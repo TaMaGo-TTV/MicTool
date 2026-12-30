@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#161719">
+<meta name="mobile-web-app-capable" content="yes">
+<title>MicTool</title>
+<style>
+:root { color-scheme: dark; --bg: #161719; --panel: #1d1f22; --raised: #282b2f; --line: #363a3f; --text: #e6e7e9; --dim: #9ea3aa; --accent: #e8a33d; --red: #e05256; }
+* { box-sizing: border-box; margin: 0; }
+[hidden] { display: none !important; }
+body { background: var(--bg); color: var(--text); font: 16px/1.4 system-ui, sans-serif; padding: 16px max(16px, env(safe-area-inset-right)) calc(24px + env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left)); max-width: 640px; margin: auto; }
+button { font: inherit; color: inherit; background: var(--raised); border: 0; border-radius: 10px; padding: 12px 14px; min-height: 48px; touch-action: manipulation; -webkit-tap-highlight-color: transparent; overflow-wrap: anywhere; }
+button:active { background: var(--line); }
+button:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+#alle { width: 100%; min-height: 112px; font-size: 22px; font-weight: 600; border-radius: 14px; }
+#alle[aria-pressed=true] { background: var(--red); color: #1c0f10; }
+h2 { font-size: 15px; font-weight: 600; margin: 24px 0 8px; display: flex; justify-content: space-between; align-items: center; min-height: 48px; }
+.mikro { display: flex; width: 100%; justify-content: space-between; gap: 12px; text-align: left; background: var(--panel); margin-bottom: 8px; }
+.mikro span:last-child { color: var(--dim); flex: none; }
+.mikro[aria-pressed=true] span:last-child { color: var(--red); }
+#sounds { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 8px; }
+#sounds button { min-height: 68px; background: var(--panel); }
+#sounds [aria-pressed=true] { background: var(--accent); color: #1f1505; }
+#weg { background: #9a5b0c; border-radius: 10px; padding: 12px 14px; margin-bottom: 12px; }
+</style>
+</head>
+<body>
+<p id="weg" role="status" hidden>Keine Verbindung zu MicTool. Läuft es am PC, und bist du im selben WLAN?</p>
+<main hidden>
+  <button id="alle"></button>
+  <div id="mikroteil"><h2>Mikrofone</h2><div id="mikros"></div></div>
+  <div id="soundteil"><h2>Sounds <button id="stopp">Alle stoppen</button></h2><div id="sounds"></div></div>
+</main>
+<script>
+const base = "/" + location.pathname.split("/")[1] + "/", $ = id => document.getElementById(id);
+let last = "", busy = false, fails = 0;
+
+function row(box, list, make) {
+  // Knöpfe wiederverwenden, damit ein Tippen nie auf einem gerade ersetzten Knopf landet
+  while (box.children.length > list.length) box.lastChild.remove();
+  while (box.children.length < list.length) box.append(document.createElement("button"));
+  list.forEach((x, i) => make(box.children[i], x));
+}
+
+function show(s) {
+  $("alle").textContent = s.stumm ? "Alle Mikros sind stumm" : "Alle stummschalten";
+  $("alle").setAttribute("aria-pressed", s.stumm);
+  $("alle").onclick = () => send("stumm/" + (s.stumm ? "aus" : "an"));
+  $("mikroteil").hidden = !s.mikros.length;
+  row($("mikros"), s.mikros, (b, m) => {
+    b.className = "mikro";
+    const n = document.createElement("span"), z = document.createElement("span");
+    n.textContent = m.name;
+    z.textContent = m.weg ? "Nicht verbunden" : m.stumm ? "Stumm" : "An";
+    b.replaceChildren(n, z);
+    b.setAttribute("aria-pressed", m.stumm);
+    b.onclick = () => send("mikro/" + m.id + "/" + (m.stumm ? "aus" : "an"));
+  });
+  $("soundteil").hidden = !s.sounds.length;
+  row($("sounds"), s.sounds, (b, x) => {
+    b.textContent = x.name;
+    b.setAttribute("aria-pressed", x.an);
+    b.onclick = () => send((x.an ? "stopp/" : "sound/") + x.id);
+  });
+  document.querySelector("main").hidden = false;
+}
+
+function call(path, method) {
+  const c = new AbortController(), t = setTimeout(() => c.abort(), 4000);
+  return fetch(base + path, { method, signal: c.signal, cache: "no-store" }).then(r => {
+    if (!r.ok) throw r.status;
+    return r.status === 204 ? "" : r.text();
+  }).finally(() => clearTimeout(t));
+}
+
+async function load() {
+  if (busy || document.hidden) return;
+  busy = true;
+  try {
+    const t = await call("stand", "GET");
+    fails = 0;
+    $("weg").hidden = true;
+    if (t !== last) { last = t; show(JSON.parse(t)); }
+  } catch { if (++fails > 1) $("weg").hidden = false; }
+  busy = false;
+}
+
+async function send(path) {
+  try { await call(path, "POST"); } catch { $("weg").hidden = false; }
+  load();
+  setTimeout(load, 300);
+}
+
+$("stopp").onclick = () => send("stopp");
+document.addEventListener("visibilitychange", load);
+setInterval(load, 1000);
+load();
+</script>
+</body>
+</html>

@@ -9,6 +9,7 @@ use crate::model::*;
 use crate::setup_ui::{End, Wizard};
 use crate::tray::UiCmd;
 use crate::overlay;
+use crate::remote;
 use crate::update;
 use crate::widgets::*;
 use crossbeam_channel::Receiver;
@@ -26,6 +27,7 @@ enum Page {
     Mic(u32),
     Sounds,
     Overlay,
+    Remote,
     Settings,
 }
 
@@ -56,6 +58,13 @@ pub struct App {
     apps: (Option<Instant>, Vec<String>),
     /// Stumm-Anzeige gerade mit der Maus verschiebbar
     moving: bool,
+    /// Dieser Sound wird gerade zugeschnitten; dazu der Griff unter der Maus (Anfang, Ende)
+    trim: Option<u32>,
+    grip: Option<bool>,
+    qr: Option<(String, qrcodegen::QrCode)>,
+    /// Gewählte Adresse, falls der PC mehrere hat
+    addr: usize,
+    copied: Option<(String, Instant)>,
     speakers: f32,
     shot: Option<(std::path::PathBuf, u32)>,
 }
@@ -247,6 +256,11 @@ impl App {
             wizard: None,
             apps: (None, vec![]),
             moving: false,
+            trim: None,
+            grip: None,
+            qr: None,
+            addr: 0,
+            copied: None,
             speakers: 0.0,
             shot: std::env::var_os("MICTOOL_SHOT").map(|p| (p.into(), 0)),
         };
@@ -257,6 +271,12 @@ impl App {
         match std::env::var("MICTOOL_PAGE").as_deref() {
             Ok("sounds") => app.page = Page::Sounds,
             Ok("overlay") => app.page = Page::Overlay,
+            Ok("remote") => app.page = Page::Remote,
+            Ok("trim") => {
+                app.page = Page::Sounds;
+                app.trim = app.core.cfg.lock().unwrap().sounds.first().map(|s| s.id);
+                app.trim.into_iter().for_each(|id| app.core.send(Cmd::Wave(id)));
+            }
             Ok("settings" | "settings2") => app.page = Page::Settings,
             Ok(p @ ("setup" | "result")) => {
                 if let Page::Mic(id) = app.page {
@@ -329,6 +349,7 @@ impl App {
             },
             Page::Sounds => self.sounds_page(ui, cfg, view),
             Page::Overlay => self.overlay_page(ui, cfg),
+            Page::Remote => self.remote_page(ui, cfg),
             Page::Settings => self.settings_page(ui, cfg, view),
         });
     }
@@ -386,7 +407,7 @@ impl App {
                 self.core.send(Cmd::Beep(!cfg.mute_all));
             }
             ui.add_space(4.0);
-            for (p, sym, t) in [(Page::Settings, ic::GEAR, "Einstellungen"), (Page::Overlay, ic::SCREEN, "Stumm-Anzeige"), (Page::Sounds, ic::MUSIC, "Soundboard")] {
+            for (p, sym, t) in [(Page::Settings, ic::GEAR, "Einstellungen"), (Page::Remote, ic::PHONE, "Fernbedienung"), (Page::Overlay, ic::SCREEN, "Stumm-Anzeige"), (Page::Sounds, ic::MUSIC, "Soundboard")] {
                 let on = self.page == p;
                 let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 38.0), Sense::click());
                 resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, t));
@@ -1001,6 +1022,12 @@ impl App {
         if !drop.is_empty() {
             self.core.send(Cmd::AddSounds(drop));
         }
+        if let Some(id) = self.trim {
+            match cfg.sounds.iter_mut().find(|s| s.id == id) {
+                Some(s) => return self.trim_page(ui, s, view),
+                None => self.trim = None,
+            }
+        }
         ui.horizontal(|ui| {
             ui.heading("Soundboard");
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1078,6 +1105,11 @@ impl App {
             param(ui, &ParamSpec { name: "Lautstärke", unit: "dB", min: -40.0, max: 12.0, default: 0.0, log: false }, &mut s.gain_db);
             toggle_row(ui, &mut s.looped, "In Schleife abspielen", "");
             self.key_row(ui, "Taste", &mut s.key, ("sound", s.id));
+            if ui.button("Zuschneiden und ausblenden").clicked() {
+                self.trim = Some(s.id);
+                self.core.send(Cmd::Wave(s.id));
+                ui.close();
+            }
             if ui.button(RichText::new("Aus Soundboard entfernen").color(RED)).clicked() {
                 remove = true;
                 ui.close();
@@ -1087,6 +1119,210 @@ impl App {
     }
 
     // ------------------------------------------------------------ Einstellungen
+
+    /// Anfang, Ende und Blenden eines Sounds
+    fn trim_page(&mut self, ui: &mut Ui, s: &mut SoundCfg, view: &View) {
+        ui.horizontal(|ui| {
+            ui.heading(format!("{} zuschneiden", s.name));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if accent_button(ui, "Fertig").clicked() {
+                    self.trim = None;
+                    self.core.send(Cmd::StopSound(Some(s.id)));
+                }
+            });
+        });
+        hint(ui, "Zieh die beiden Griffe. Die Datei selbst bleibt unverändert.");
+        ui.add_space(8.0);
+        let Some(w) = view.wave.as_ref().filter(|w| w.id == s.id && w.path == s.path) else {
+            if let Some(e) = view.sound_errors.get(&s.id) {
+                ui.label(RichText::new(e).color(RED));
+                return;
+            }
+            ui.spinner();
+            return;
+        };
+        let secs = w.secs.max(0.05);
+        let (mut a, mut b) = (s.start, if s.end > 0.0 { s.end.min(secs) } else { secs });
+        if a >= b {
+            (a, b) = (0.0, secs);
+        }
+        let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 190.0), Sense::click_and_drag());
+        let view_r = r.shrink2(vec2(8.0, 0.0));
+        let x_of = |t: f32| view_r.left() + view_r.width() * t / secs;
+        if let Some(p) = resp.interact_pointer_pos() {
+            let t = ((p.x - view_r.left()) / view_r.width() * secs).clamp(0.0, secs);
+            if resp.drag_started() || resp.clicked() {
+                self.grip = Some((t - a).abs() > (t - b).abs());
+            }
+            match self.grip {
+                Some(false) => a = t.min(b - 0.05).max(0.0),
+                Some(true) => b = t.max(a + 0.05).min(secs),
+                None => {}
+            }
+        }
+        if resp.drag_stopped() || resp.clicked() {
+            self.grip = None;
+        }
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+        }
+        let g = ui.painter().with_clip_rect(r);
+        g.rect_filled(r, 6.0, PANEL);
+        let n = w.peaks.len() as f32;
+        let gain = |t: f32| if s.fade_in > 0.0 { ((t - a) / s.fade_in).min(1.0) } else { 1.0 } * if s.fade_out > 0.0 { ((b - t) / s.fade_out).min(1.0) } else { 1.0 };
+        // Eine Säule je zwei Bildpunkte, darin zählt der höchste Wert
+        let cols = (view_r.width() / 2.0) as usize;
+        for c in 0..cols {
+            let (f, l) = ((c as f32 / cols as f32 * n) as usize, ((c + 1) as f32 / cols as f32 * n).ceil() as usize);
+            let v = w.peaks[f.min(w.peaks.len() - 1)..l.clamp(f + 1, w.peaks.len())].iter().fold(0f32, |a, v| a.max(*v));
+            let t = (c as f32 + 0.5) / cols as f32 * secs;
+            let inside = t >= a && t <= b;
+            let h = (v * if inside { gain(t).max(0.0) } else { 1.0 } * 84.0).max(0.5);
+            let x = x_of(t);
+            g.line_segment([pos2(x, r.center().y - h), pos2(x, r.center().y + h)], Stroke::new(1.4, if inside { ACCENT } else { LINE }));
+        }
+        for x in [x_of(a), x_of(b)] {
+            g.line_segment([pos2(x, r.top()), pos2(x, r.bottom())], Stroke::new(2.0, TEXT));
+            g.rect_filled(Rect::from_center_size(pos2(x, r.center().y), vec2(8.0, 34.0)), 4.0, TEXT);
+        }
+        if let Some(p) = progress(view, s.id) {
+            let x = x_of(a + (b - a) * p);
+            g.line_segment([pos2(x, r.top()), pos2(x, r.bottom())], Stroke::new(1.0, GREEN));
+        }
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            fn time(v: &mut f32, min: f32, max: f32) -> egui::DragValue<'_> {
+                egui::DragValue::new(v).range(min..=max).speed(0.01).fixed_decimals(2).suffix(" s")
+            }
+            ui.label("Anfang");
+            ui.add_sized([84.0, 26.0], time(&mut a, 0.0, b - 0.05));
+            ui.add_space(8.0);
+            ui.label("Ende");
+            ui.add_sized([84.0, 26.0], time(&mut b, a + 0.05, secs));
+            ui.add_space(8.0);
+            ui.label(RichText::new(format!("Länge {:.2} s von {secs:.2} s", b - a)).color(DIM));
+        });
+        (s.start, s.end) = (a, if b >= secs - 0.005 { 0.0 } else { b });
+        let fade = |name| ParamSpec { name, unit: "s", min: 0.0, max: 5.0, default: 0.0, log: false };
+        param(ui, &fade("Einblenden"), &mut s.fade_in);
+        param(ui, &fade("Ausblenden"), &mut s.fade_out);
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            if progress(view, s.id).is_some() {
+                if ui.button("Stopp").clicked() {
+                    self.core.send(Cmd::StopSound(Some(s.id)));
+                }
+            } else if ui.button("Anhören").clicked() {
+                self.core.send(Cmd::Preview(s.id));
+            }
+            if ui.button("Wieder ganze Datei").clicked() {
+                (s.start, s.end, s.fade_in, s.fade_out) = (0.0, 0.0, 0.0, 0.0);
+            }
+            hint(ui, "Beim Anhören hörst nur du den Sound.");
+        });
+    }
+
+    fn copy_row(&mut self, ui: &mut Ui, name: &str, url: String) {
+        ui.horizontal(|ui| {
+            let (r, _) = ui.allocate_exact_size(vec2(260.0, 28.0), Sense::hover());
+            text_elided(ui, r.left_center(), r.width(), name, 14.0, TEXT);
+            let done = self.copied.as_ref().is_some_and(|(u, t)| *u == url && t.elapsed().as_secs() < 2);
+            if ui.button(if done { "Kopiert" } else { "Adresse kopieren" }).clicked() {
+                ui.ctx().copy_text(url.clone());
+                self.copied = Some((url, Instant::now()));
+            }
+        });
+    }
+
+    fn remote_page(&mut self, ui: &mut Ui, cfg: &mut Config) {
+        let st = self.core.remote.lock().unwrap().clone();
+        ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            ui.heading("Fernbedienung");
+            hint(ui, "Mikros stummschalten und Sounds abspielen, ohne das Spiel zu verlassen.");
+            if let Some(e) = st.error.as_ref().filter(|_| cfg.remote.phone || cfg.remote.deck) {
+                ui.label(RichText::new(e).color(RED));
+            }
+            section(ui, "Handy");
+            if toggle_row(ui, &mut cfg.remote.phone, "Mit dem Handy steuern", "Über dein WLAN, ohne App und ohne Internet.") && cfg.remote.phone_key.is_empty() {
+                cfg.remote.phone_key = remote::new_key().unwrap_or_default();
+                cfg.remote.phone &= !cfg.remote.phone_key.is_empty();
+            }
+            if cfg.remote.phone {
+                if st.addrs.is_empty() {
+                    ui.label(RichText::new("Der PC ist gerade in keinem Heimnetz.").color(ACCENT));
+                } else {
+                    self.addr = self.addr.min(st.addrs.len() - 1);
+                    let url = format!("http://{}:{}/{}/", st.addrs[self.addr], cfg.remote.port, cfg.remote.phone_key);
+                    if self.qr.as_ref().is_none_or(|q| q.0 != url) {
+                        self.qr = qrcodegen::QrCode::encode_text(&url, qrcodegen::QrCodeEcc::Medium).ok().map(|q| (url.clone(), q));
+                    }
+                    ui.add_space(4.0);
+                    ui.horizontal_top(|ui| {
+                        if let Some((_, q)) = &self.qr {
+                            let (r, _) = ui.allocate_exact_size(vec2(200.0, 200.0), Sense::hover());
+                            ui.painter().rect_filled(r, 6.0, egui::Color32::WHITE);
+                            let px = r.width() / (q.size() + 8) as f32;
+                            for (x, y) in (0..q.size()).flat_map(|y| (0..q.size()).map(move |x| (x, y))).filter(|(x, y)| q.get_module(*x, *y)) {
+                                let at = r.min + vec2((x + 4) as f32, (y + 4) as f32) * px;
+                                // Etwas überlappend, sonst bleiben zwischen den Feldern helle Haarlinien
+                                ui.painter().rect_filled(Rect::from_min_size(at, vec2(px + 0.3, px + 0.3)), 0.0, egui::Color32::BLACK);
+                            }
+                        }
+                        ui.add_space(10.0);
+                        ui.vertical(|ui| {
+                            ui.label("1. Handy ins selbe WLAN wie den PC bringen.");
+                            ui.label("2. Diesen Code mit der Kamera scannen und den Link öffnen.");
+                            ui.label("3. Fragt Windows nach der Firewall, den Zugriff zulassen.");
+                            ui.add_space(4.0);
+                            hint(ui, "Wer den Code hat und in deinem WLAN ist, kann mitsteuern. Zeig ihn also nicht im Stream.");
+                            if st.addrs.len() > 1 {
+                                ui.add_space(4.0);
+                                ui.label("Klappt es nicht? Dann diese Adresse des PCs probieren:");
+                                ui.horizontal_wrapped(|ui| {
+                                    for (i, a) in st.addrs.iter().enumerate() {
+                                        if chip(ui, &a.to_string(), i == self.addr).clicked() {
+                                            self.addr = i;
+                                        }
+                                    }
+                                });
+                            }
+                            ui.add_space(4.0);
+                            if ui.button("Neuen Code erzeugen").on_hover_text("Alle bisher verbundenen Handys verlieren den Zugriff.").clicked() {
+                                if let Some(k) = remote::new_key() {
+                                    cfg.remote.phone_key = k;
+                                }
+                            }
+                        });
+                    });
+                }
+            }
+            section(ui, "Stream Deck");
+            if toggle_row(ui, &mut cfg.remote.deck, "Mit dem Stream Deck steuern", "Geht auch mit anderen Programmen, die eine Adresse aufrufen können. Nur auf diesem PC.") && cfg.remote.deck_key.is_empty() {
+                cfg.remote.deck_key = remote::new_key().unwrap_or_default();
+                cfg.remote.deck &= !cfg.remote.deck_key.is_empty();
+            }
+            if cfg.remote.deck {
+                hint(ui, "Zieh im Stream Deck die Aktion \"Website\" auf eine Taste, füg die Adresse ein und stell ein, dass sie im Hintergrund aufgerufen wird.");
+                let base = format!("http://127.0.0.1:{}/{}", cfg.remote.port, cfg.remote.deck_key);
+                self.copy_row(ui, "Alle Mikros stumm an/aus", format!("{base}/stumm"));
+                for m in cfg.mics.iter().filter(|m| m.enabled) {
+                    self.copy_row(ui, &format!("{} an/aus", short_name(&m.device.name)), format!("{base}/mikro/{}", m.id));
+                }
+                self.copy_row(ui, "Alle Sounds stoppen", format!("{base}/stopp"));
+                for s in &cfg.sounds {
+                    self.copy_row(ui, &format!("Sound: {}", s.name), format!("{base}/sound/{}", s.id));
+                }
+            }
+            if cfg.remote.phone || cfg.remote.deck {
+                section(ui, "Erweitert");
+                ui.horizontal(|ui| {
+                    row_label(ui, "Port");
+                    ui.add_sized([84.0, 26.0], egui::DragValue::new(&mut cfg.remote.port).range(1024..=65535).speed(0.0).update_while_editing(false));
+                    hint(ui, "Nur ändern, wenn er belegt ist. Danach den Code neu scannen und die Adressen neu kopieren.");
+                });
+            }
+        });
+    }
 
     fn overlay_page(&mut self, ui: &mut Ui, cfg: &mut Config) {
         let o = &mut cfg.overlay;
@@ -1182,6 +1418,18 @@ impl App {
             self.key_row(ui, "Alle stumm", &mut cfg.mute_all_key, ("alle", 0));
             self.key_row(ui, "Sounds stoppen", &mut cfg.stop_sounds_key, ("stopp", 0));
             toggle_row(ui, &mut cfg.mute_beep, "Ton beim Stummschalten", "Nur du hörst ihn, tief für stumm und hoch für offen.");
+            section(ui, "Mikro-Wächter");
+            let g = &mut cfg.guard;
+            toggle_row(ui, &mut g.on, "Bescheid sagen, wenn mit dem Mikro etwas nicht stimmt", "Als Hinweis oben im Bild, auch über dem Spiel.");
+            if g.on {
+                toggle_row(ui, &mut g.gone, "Verbindung weg", "");
+                toggle_row(ui, &mut g.silent, "Es kommt plötzlich gar kein Ton mehr", "Nach 15 Sekunden völliger Stille, zum Beispiel wenn es am Gerät stummgeschaltet ist.");
+                toggle_row(ui, &mut g.loud, "Dauernd übersteuert", "");
+                toggle_row(ui, &mut g.beep, "Dazu ein Ton", "Nur du hörst ihn.");
+                if ui.button("Ausprobieren").clicked() {
+                    self.core.send(Cmd::TryAlert);
+                }
+            }
             self.rules(ui, cfg);
             section(ui, "Start");
             if toggle_row(ui, &mut self.autostart, "Mit Windows starten", "Startet unsichtbar im Infobereich.") {

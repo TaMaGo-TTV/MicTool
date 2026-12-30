@@ -34,6 +34,7 @@ pub mod ic {
     pub const REC: &str = "\u{E7C8}";
     pub const MUSIC: &str = "\u{E8D6}";
     pub const SCREEN: &str = "\u{E7F4}";
+    pub const PHONE: &str = "\u{E8EA}";
     pub const X: &str = "\u{E711}";
     pub const WARN: &str = "\u{E7BA}";
     pub const GRIP: &str = "\u{E76F}";

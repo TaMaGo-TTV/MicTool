@@ -3,9 +3,10 @@
 
 use crate::cable::{self, Job};
 use crate::devices::{self, DevList};
-use crate::engine::{Engine, SinkInfo, StripShared};
+use crate::engine::{Engine, SinkInfo, ST_RUN, ST_WAIT, StripShared};
+use crate::guard::{Alert, Seen, Watch};
 use crate::model::{Config, FxKind, MicCfg, SoundCfg, VstCfg};
-use crate::sound::Clip;
+use crate::sound::{Clip, Cut};
 use crate::update;
 use crate::vst::VstHost;
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, unbounded};
@@ -19,6 +20,12 @@ pub enum Cmd {
     Sync,
     Rescan,
     Play(u32),
+    /// Nur auf dem Abhörgerät, die anderen hören es nicht
+    Preview(u32),
+    /// Bild der Tonspur für den Zuschnitt vorbereiten
+    Wave(u32),
+    /// Probealarm des Mikro-Wächters
+    TryAlert,
     StopSound(Option<u32>),
     Beep(bool),
     AddSounds(Vec<PathBuf>),
@@ -30,6 +37,14 @@ pub enum Cmd {
     Quit(Sender<()>),
 }
 
+#[derive(Clone)]
+pub struct Wave {
+    pub id: u32,
+    pub path: String,
+    pub secs: f32,
+    pub peaks: Arc<Vec<f32>>,
+}
+
 /// Momentaufnahme für die Oberfläche
 #[derive(Default, Clone)]
 pub struct View {
@@ -39,6 +54,7 @@ pub struct View {
     pub echo: Option<SinkInfo>,
     pub message: Option<(String, Instant)>,
     pub sound_errors: HashMap<u32, String>,
+    pub wave: Option<Wave>,
 }
 
 pub struct Core {
@@ -59,6 +75,11 @@ pub struct Core {
     pub update: Mutex<update::State>,
     /// Siehe `overlay::NORMAL` und Nachbarn
     pub overlay_mode: AtomicU8,
+    /// Letzter Hinweis des Mikro-Wächters, gezeigt wird er von `overlay`
+    pub alert: Mutex<Option<(String, Instant)>>,
+    pub remote: Mutex<crate::remote::Status>,
+    /// Wann die Fernbedienung zuletzt nach dem Stand gefragt hat
+    pub remote_seen: Mutex<Option<Instant>>,
     on_change: Mutex<Vec<Box<dyn Fn() + Send>>>,
 }
 
@@ -190,6 +211,9 @@ impl Core {
             dir,
             job: Default::default(),
             overlay_mode: AtomicU8::new(0),
+            alert: Default::default(),
+            remote: Default::default(),
+            remote_seen: Default::default(),
             on_change: Default::default(),
         });
         let c = core.clone();
@@ -277,25 +301,34 @@ impl Core {
     }
 
     pub fn toggle_mute_all(&self) {
-        let mut now = false;
-        self.edit(|c| {
-            c.mute_all = !c.mute_all;
-            now = c.mute_all;
-        });
-        self.send(Cmd::Beep(!now));
+        self.set_mute_all(None);
+    }
+
+    /// None = umschalten
+    pub fn set_mute_all(&self, to: Option<bool>) {
+        let was = self.cfg.lock().unwrap().mute_all;
+        let now = to.unwrap_or(!was);
+        if now != was {
+            self.edit(|c| c.mute_all = now);
+            self.send(Cmd::Beep(!now));
+        }
     }
 
     pub fn toggle_mute(&self, mic: u32) {
-        let mut now = None;
-        self.edit(|c| {
-            if let Some(m) = c.mics.iter_mut().find(|m| m.id == mic) {
-                m.muted = !m.muted;
-                now = Some(m.muted);
-            }
-        });
-        if let Some(n) = now {
-            self.send(Cmd::Beep(!n));
+        self.set_mute(mic, None);
+    }
+
+    pub fn set_mute(&self, mic: u32, to: Option<bool>) {
+        let Some(was) = self.cfg.lock().unwrap().mics.iter().find(|m| m.id == mic).map(|m| m.muted) else { return };
+        let now = to.unwrap_or(!was);
+        if now != was {
+            self.edit(|c| c.mics.iter_mut().filter(|m| m.id == mic).for_each(|m| m.muted = now));
+            self.send(Cmd::Beep(!now));
         }
+    }
+
+    pub fn remote_live(&self) -> bool {
+        self.remote_seen.lock().unwrap().is_some_and(|t| t.elapsed() < Duration::from_secs(4))
     }
 
     pub fn quit(&self) {
@@ -311,6 +344,8 @@ struct Worker {
     devs: DevList,
     clips: HashMap<u32, (String, Arc<Clip>)>,
     beeps: [Arc<Clip>; 2],
+    watches: HashMap<u32, Watch>,
+    watched: Instant,
     dirty: Option<Instant>,
     /// Wofür das Kabel zuletzt eingerichtet wurde; None = Geräte haben sich geändert
     cable_key: Option<(Vec<(String, String)>, bool, bool)>,
@@ -321,7 +356,7 @@ impl Worker {
     fn new(core: Arc<Core>) -> Self {
         let engine = Engine::new(core.vst.clone());
         let beeps = [Arc::new(Clip::beep(false)), Arc::new(Clip::beep(true))];
-        Worker { core, engine, devs: DevList::default(), clips: HashMap::new(), beeps, dirty: None, cable_key: None, apps_seen: None }
+        Worker { core, engine, devs: DevList::default(), clips: HashMap::new(), beeps, watches: HashMap::new(), watched: Instant::now(), dirty: None, cable_key: None, apps_seen: None }
     }
 
     fn run(mut self, rx: Receiver<Cmd>) {
@@ -350,7 +385,7 @@ impl Worker {
         loop {
             let idle = if self.core.ui_open.load(Relaxed) {
                 Duration::from_millis(33)
-            } else if self.dirty.is_some() {
+            } else if self.dirty.is_some() || self.core.remote_live() {
                 Duration::from_millis(200)
             } else {
                 Duration::from_secs(1)
@@ -399,12 +434,82 @@ impl Worker {
                 self.save();
             }
             self.engine.collect_garbage();
-            if self.core.ui_open.load(Relaxed) {
+            self.watch();
+            if self.core.ui_open.load(Relaxed) || self.core.remote_live() {
                 let (main, monitor, echo) = (self.engine.main_info(), self.engine.monitor_info(), self.engine.echo_info());
                 let mut v = self.core.view.lock().unwrap();
                 v.main = main;
                 v.monitor = monitor;
                 v.echo = echo;
+            }
+        }
+    }
+
+    /// Mikro-Wächter, einmal pro Sekunde
+    fn watch(&mut self) {
+        let now = Instant::now();
+        if now - self.watched < Duration::from_millis(950) {
+            return;
+        }
+        self.watched = now;
+        let (g, mics) = {
+            let c = self.core.cfg.lock().unwrap();
+            let mics: Vec<_> = c.mics.iter().filter(|m| m.enabled).map(|m| (m.id, m.device.name.clone(), m.muted || c.mute_all)).collect();
+            (c.guard.clone(), mics)
+        };
+        if !g.on || self.core.busy.load(Relaxed) {
+            self.watches.clear();
+            return;
+        }
+        self.watches.retain(|id, _| mics.iter().any(|m| m.0 == *id));
+        for (id, name, muted) in mics {
+            let Some(sh) = self.core.strip(id) else { continue };
+            let status = sh.status.load(Relaxed);
+            let seen = Seen { running: status == ST_RUN, peak: sh.watch_peak.take(), clipped: sh.watch_clip.swap(false, Relaxed), muted };
+            if status != ST_RUN && status != ST_WAIT {
+                continue;
+            }
+            let on = |a: &Alert| match a {
+                Alert::Gone => g.gone,
+                Alert::Silent => g.silent,
+                Alert::Loud => g.loud,
+            };
+            if let Some(a) = self.watches.entry(id).or_default().tick(now, seen).filter(on) {
+                self.alert(a, short_name(&name), g.beep);
+            }
+        }
+    }
+
+    fn alert(&mut self, a: Alert, mic: &str, beep: bool) {
+        let (text, advice) = a.text(mic);
+        self.core.say(format!("{text}. {advice}"));
+        *self.core.alert.lock().unwrap() = Some((text, Instant::now()));
+        crate::overlay::poke();
+        if beep {
+            let clip = Arc::new(Clip::alarm());
+            let cut = Cut::whole(&clip);
+            self.play(u32::MAX - 1, clip, cut, 1.0, false, true);
+        }
+    }
+
+    /// Aus dem Speicher oder frisch von der Platte. Fehler landen in der Oberfläche.
+    fn clip(&mut self, id: u32) -> Option<(SoundCfg, Arc<Clip>)> {
+        let s = self.core.cfg.lock().unwrap().sounds.iter().find(|s| s.id == id).cloned()?;
+        let clip = match self.clips.get(&id) {
+            Some((p, c)) if *p == s.path => Ok(c.clone()),
+            _ => Clip::load(Path::new(&s.path)).map(Arc::new),
+        };
+        let mut view = self.core.view.lock().unwrap();
+        match clip {
+            Ok(c) => {
+                view.sound_errors.remove(&id);
+                self.clips.insert(id, (s.path.clone(), c.clone()));
+                Some((s, c))
+            }
+            Err(e) => {
+                view.message = Some((format!("{}: {e}", s.name), Instant::now()));
+                view.sound_errors.insert(id, e);
+                None
             }
         }
     }
@@ -513,39 +618,38 @@ impl Worker {
         }
     }
 
-    fn play(&mut self, id: u32, clip: Arc<Clip>, gain: f32, looped: bool, only_monitor: bool) {
-        if self.engine.play(id, &clip, gain, looped, only_monitor) {
+    fn play(&mut self, id: u32, clip: Arc<Clip>, cut: Cut, gain: f32, looped: bool, only_monitor: bool) {
+        if self.engine.play(id, &clip, cut, gain, looped, only_monitor) {
             self.apply();
-            self.engine.play(id, &clip, gain, looped, only_monitor);
+            self.engine.play(id, &clip, cut, gain, looped, only_monitor);
         }
     }
 
     fn handle(&mut self, cmd: Cmd) {
         match cmd {
-            Cmd::Play(id) => {
-                let Some(s) = self.core.cfg.lock().unwrap().sounds.iter().find(|s| s.id == id).cloned() else { return };
-                let clip = match self.clips.get(&id) {
-                    Some((p, c)) if *p == s.path => Ok(c.clone()),
-                    _ => Clip::load(Path::new(&s.path)).map(Arc::new),
-                };
-                let mut view = self.core.view.lock().unwrap();
-                match clip {
-                    Ok(c) => {
-                        view.sound_errors.remove(&id);
-                        drop(view);
-                        self.clips.insert(id, (s.path, c.clone()));
-                        self.play(id, c, crate::dsp::db_to_lin(s.gain_db), s.looped, false);
-                    }
-                    Err(e) => {
-                        view.message = Some((format!("{}: {e}", s.name), Instant::now()));
-                        view.sound_errors.insert(id, e);
-                    }
+            Cmd::Play(id) | Cmd::Preview(id) => {
+                let only_me = matches!(cmd, Cmd::Preview(_));
+                if let Some((s, c)) = self.clip(id) {
+                    let cut = Cut::of(&s, c.frames());
+                    self.play(id, c, cut, crate::dsp::db_to_lin(s.gain_db), s.looped && !only_me, only_me);
                 }
+            }
+            Cmd::Wave(id) => {
+                if let Some((s, c)) = self.clip(id) {
+                    let wave = Wave { id, path: s.path, secs: c.frames() as f32 / crate::dsp::SR, peaks: Arc::new(c.wave(800)) };
+                    self.core.view.lock().unwrap().wave = Some(wave);
+                }
+            }
+            Cmd::TryAlert => {
+                let beep = self.core.cfg.lock().unwrap().guard.beep;
+                self.alert(Alert::Silent, "Probe", beep);
             }
             Cmd::StopSound(id) => self.engine.stop_sound(id),
             Cmd::Beep(on) => {
                 if self.core.cfg.lock().unwrap().mute_beep {
-                    self.play(u32::MAX, self.beeps[on as usize].clone(), 1.0, false, true);
+                    let clip = self.beeps[on as usize].clone();
+                    let cut = Cut::whole(&clip);
+                    self.play(u32::MAX, clip, cut, 1.0, false, true);
                 }
             }
             Cmd::AddSounds(paths) => {

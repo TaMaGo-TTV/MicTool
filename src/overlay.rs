@@ -30,7 +30,7 @@ const TALK: f32 = 0.016;
 
 static THREAD: AtomicU32 = AtomicU32::new(0);
 
-fn poke() {
+pub fn poke() {
     let id = THREAD.load(Relaxed);
     if id != 0 {
         unsafe { PostThreadMessageW(id, REFRESH, 0, 0) };
@@ -244,6 +244,22 @@ pub fn draw(part: usize, look: Look, s: f32, len: i32, frame: Option<(f32, f32)>
     img
 }
 
+/// Hinweis des Mikro-Wächters
+fn draw_alert(t: &str, s: f32) -> Image {
+    let (tw, th, mask) = text(t, (16.0 * s).round() as i32);
+    let (w, h) = ((60.0 * s).round() as i32 + tw, (42.0 * s).round() as i32);
+    let mut img = Image::new(w, h);
+    let (r, e, bg) = ([0.0, 0.0, w as f32, h as f32], (1.5 * s).max(1.0), rgb(0x9A5B0C));
+    img.fill(rgb(0xFAC775), 1.0, round_rect(r, 21.0 * s));
+    img.fill(bg, 1.0, round_rect([e, e, r[2] - e, r[3] - e], 21.0 * s - e));
+    mic(&mut img, 25.0 * s, r[3] / 2.0, s, true, bg);
+    let (tx, ty) = ((42.0 * s).round() as i32, (h - th) / 2);
+    for (i, m) in mask.iter().enumerate() {
+        img.blend(tx + i as i32 % tw, ty + i as i32 / tw, rgb(0xFFFFFF), *m as f32 / 255.0);
+    }
+    img
+}
+
 // ---------------------------------------------------------------- Lage
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -337,7 +353,12 @@ struct State {
     drag: Option<(usize, i32, i32)>,
     raised: Instant,
     hidden_from_capture: bool,
+    /// Fenster des Mikro-Wächters und was darin steht. Gibt es nur, solange er etwas meldet.
+    alert: Option<(Window, String, u8)>,
 }
+
+/// So lange steht ein Hinweis des Mikro-Wächters
+const ALERT: Duration = Duration::from_secs(7);
 
 pub fn spawn(core: Arc<Core>) {
     core.on_change(poke);
@@ -365,11 +386,13 @@ fn run(core: Arc<Core>) {
             drag: None,
             raised: Instant::now(),
             hidden_from_capture: false,
+            alert: None,
         };
         THREAD.store(GetCurrentThreadId(), Relaxed);
         let (mut timer, mut every) = (0usize, 0u32);
         loop {
-            let want = s.tick();
+            // Das kürzere von beiden, 0 heißt: erst bei einer Änderung
+            let want = [s.tick(), s.tick_alert()].into_iter().filter(|w| *w != 0).min().unwrap_or(0);
             if want != every {
                 if timer != 0 {
                     KillTimer(std::ptr::null_mut(), timer);
@@ -431,6 +454,44 @@ impl State {
         }
         self.loud.retain(|t| t.elapsed() < Duration::from_millis(1200));
         self.loud.len() >= 3
+    }
+
+    /// Hinweis des Mikro-Wächters, unabhängig davon, ob die Stumm-Anzeige an ist. Rückgabe wie bei `tick`.
+    fn tick_alert(&mut self) -> u32 {
+        let now = self.core.alert.lock().unwrap().clone().filter(|(_, t)| t.elapsed() < ALERT).map(|a| a.0);
+        if self.alert.is_none() {
+            if now.is_none() {
+                return 0;
+            }
+            let Some(w) = Window::new() else { return 0 };
+            if self.cfg.hide_capture {
+                unsafe { SetWindowDisplayAffinity(w.hwnd, WDA_EXCLUDEFROMCAPTURE) };
+            }
+            self.alert = Some((w, String::new(), 0));
+        }
+        let (w, text, shown) = self.alert.as_mut().unwrap();
+        let goal = if now.is_some() { 1.0 } else { 0.0 };
+        w.fade = if w.fade < goal { (w.fade + 0.15).min(goal) } else { (w.fade - 0.15).max(goal) };
+        if w.fade == 0.0 {
+            let (w, ..) = self.alert.take().unwrap();
+            unsafe { DestroyWindow(w.hwnd) };
+            return 0;
+        }
+        let alpha = (w.fade * 255.0) as u8;
+        let new = now.filter(|t| t != text);
+        if new.is_some() || *shown != alpha {
+            if let Some(t) = new {
+                *text = t;
+            }
+            *shown = alpha;
+            let all = monitors();
+            if let Some(m) = choose(&all, "") {
+                let img = draw_alert(text, m.scale);
+                w.put(&img, place(m.area, img.w, img.h, 50.0, 10.0), alpha);
+            }
+        }
+        w.raise();
+        if w.fade != goal { 16 } else { 250 }
     }
 
     /// Bringt alles auf Stand. Rückgabe: Zeit bis zum nächsten Mal in ms, 0 = erst bei einer Änderung.
@@ -571,25 +632,35 @@ impl Window {
                     SetWindowLongPtrW(self.hwnd, GWL_EXSTYLE, if moving { ex & !t } else { ex | t });
                     self.moving = moving;
                 }
-                let dc = CreateCompatibleDC(std::ptr::null_mut());
-                if let Some((bmp, bits)) = dib(dc, img.w, img.h) {
-                    let old = SelectObject(dc, bmp as _);
-                    let b = img.bgra();
-                    std::ptr::copy_nonoverlapping(b.as_ptr(), bits, b.len());
-                    let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: alpha, AlphaFormat: AC_SRC_ALPHA as u8 };
-                    let (to, from, size) = (POINT { x: left, y: top }, POINT { x: 0, y: 0 }, SIZE { cx: img.w, cy: img.h });
-                    UpdateLayeredWindow(self.hwnd, std::ptr::null_mut(), &to, &size, dc, &from, 0, &blend, ULW_ALPHA);
-                    SelectObject(dc, old);
-                    DeleteObject(bmp as _);
-                }
-                DeleteDC(dc);
             }
+            self.put(&img, (left, top), alpha);
             self.rect = Rect { x: left, y: top, w: img.w, h: img.h };
             self.drawn = Some(key);
         }
         // Spiele im randlosen Fenster legen sich gern selbst nach oben
         if fresh || raise {
-            unsafe { SetWindowPos(self.hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW) };
+            self.raise();
+        }
+    }
+
+    fn raise(&self) {
+        unsafe { SetWindowPos(self.hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW) };
+    }
+
+    fn put(&self, img: &Image, (left, top): (i32, i32), alpha: u8) {
+        unsafe {
+            let dc = CreateCompatibleDC(std::ptr::null_mut());
+            if let Some((bmp, bits)) = dib(dc, img.w, img.h) {
+                let old = SelectObject(dc, bmp as _);
+                let b = img.bgra();
+                std::ptr::copy_nonoverlapping(b.as_ptr(), bits, b.len());
+                let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: alpha, AlphaFormat: AC_SRC_ALPHA as u8 };
+                let (to, from, size) = (POINT { x: left, y: top }, POINT { x: 0, y: 0 }, SIZE { cx: img.w, cy: img.h });
+                UpdateLayeredWindow(self.hwnd, std::ptr::null_mut(), &to, &size, dc, &from, 0, &blend, ULW_ALPHA);
+                SelectObject(dc, old);
+                DeleteObject(bmp as _);
+            }
+            DeleteDC(dc);
         }
     }
 }
@@ -635,6 +706,8 @@ mod tests {
             assert_eq!(draw(PILL, look, 1.0, 0, None).px[0][3], 0.0, "Ecke ist durchsichtig");
         }
         assert!(draw(PILL, Look::Talking, 1.0, 0, None).w > draw(PILL, Look::Muted, 1.0, 0, None).w + 20, "Text wird gemessen");
+        let a = draw_alert("RØDE NT-USB Mini: kein Ton mehr", 1.5);
+        assert!(a.w > 250 && a.px[(a.h / 2 * a.w + 12) as usize][3] > 0.99 && a.px[0][3] == 0.0);
         let f = draw(DOT, Look::Muted, 1.0, 0, Some((0.5, 0.5)));
         assert!(f.px[(f.h / 2 * f.w + 4) as usize][3] > 0.2, "Rahmen lässt sich anfassen");
     }

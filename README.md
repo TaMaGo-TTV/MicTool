@@ -39,6 +39,23 @@ Zeigt über allen Fenstern, dass das Mikro stumm ist: als Schild, Symbol oder Le
 
 Klicks gehen hindurch, für Streams lässt sie sich verstecken. Im exklusiven Vollbild kann ein Spiel sie verdecken, im randlosen nicht.
 
+## Soundboard
+
+Dateien ins Fenster ziehen, Taste belegen, fertig. Über die drei Punkte einer Kachel lässt sich ein Sound zuschneiden sowie weich ein- und ausblenden. Die Datei selbst bleibt unverändert, und beim Anhören dort hörst nur du ihn.
+
+## Mikro-Wächter
+
+Meldet sich oben im Bild und mit einem Ton nur für dich, wenn ein laufendes Mikro die Verbindung verliert, 15 Sekunden lang überhaupt nichts mehr liefert oder dauernd übersteuert. Solange du in MicTool stumm bist, zählen Stille und Übersteuern nicht. Mikros, die in Sprechpausen von selbst ganz still werden, erkennt er und wartet dann drei Minuten. Jede Meldung ist einzeln abschaltbar.
+
+## Fernbedienung
+
+Ab Werk aus. MicTool öffnet dafür einen kleinen Webserver auf Port 47370.
+
+- **Handy:** Code scannen, dann lassen sich im Browser Mikros stummschalten und Sounds abspielen. Handy und PC müssen im selben Netz sein, beim ersten Mal fragt die Windows-Firewall.
+- **Stream Deck:** Aktion "Website" mit einer der angezeigten Adressen, im Hintergrund aufgerufen. Alternativ die Aktion "Hotkey" mit einer in MicTool belegten Taste. Mit `/an` oder `/aus` hinter `stumm` und `mikro/<Nr>` wird fest geschaltet statt umgeschaltet.
+
+Jede Adresse enthält einen zufälligen Schlüssel. Der des Stream Decks gilt nur auf diesem PC, der des Handys nur im Heimnetz und lässt sich jederzeit erneuern. Die Verbindung ist nicht verschlüsselt, also nichts für ein fremdes WLAN. In Sicherungen stehen die Schlüssel nicht.
+
 ## Profile je Programm
 
 Unter Einstellungen einem Programm ein Klangprofil oder Preset zuordnen. Es gilt, solange das Programm läuft, danach kommt der normale Klang zurück. Laufen mehrere, zählt das oberste.
@@ -85,7 +102,9 @@ installer\bauen.ps1      # baut Programm und Installer, braucht Inno Setup 6
 | `core.rs` | Kern-Thread, Speichern, Geräteerkennung |
 | `echo.rs` | Echo-Unterdrückung |
 | `apps.rs`, `update.rs` | Laufende Programme erkennen, Updates laden |
-| `overlay.rs` | Stumm-Anzeige über allen Fenstern |
+| `overlay.rs`, `guard.rs` | Anzeigen über allen Fenstern, Mikro-Wächter |
+| `sound.rs` | Soundboard-Dateien laden und zuschneiden |
+| `remote.rs`, `remote.html` | Fernbedienung für Handy und Stream Deck |
 | `vst.rs` | VST2-Host |
 | `hotkeys.rs`, `tray.rs` | Globale Tasten, Infobereich |
 | `ui.rs`, `widgets.rs` | Oberfläche (egui) |

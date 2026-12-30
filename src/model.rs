@@ -610,11 +610,16 @@ pub struct SoundCfg {
     pub gain_db: f32,
     pub looped: bool,
     pub key: Hotkey,
+    /// Ausschnitt in Sekunden, `end` 0 = bis zum Schluss
+    pub start: f32,
+    pub end: f32,
+    pub fade_in: f32,
+    pub fade_out: f32,
 }
 
 impl Default for SoundCfg {
     fn default() -> Self {
-        SoundCfg { id: 0, name: String::new(), path: String::new(), gain_db: 0.0, looped: false, key: Hotkey::default() }
+        SoundCfg { id: 0, name: String::new(), path: String::new(), gain_db: 0.0, looped: false, key: Hotkey::default(), start: 0.0, end: 0.0, fade_in: 0.0, fade_out: 0.0 }
     }
 }
 
@@ -729,6 +734,8 @@ pub struct Config {
     pub stop_sounds_key: Hotkey,
     pub mute_beep: bool,
     pub overlay: OverlayCfg,
+    pub guard: GuardCfg,
+    pub remote: RemoteCfg,
     pub chain_presets: Vec<ChainPreset>,
     pub rules: Vec<AppRule>,
     pub rule: Option<ActiveRule>,
@@ -756,6 +763,8 @@ impl Default for Config {
             stop_sounds_key: Hotkey::default(),
             mute_beep: true,
             overlay: OverlayCfg::default(),
+            guard: GuardCfg::default(),
+            remote: RemoteCfg::default(),
             chain_presets: vec![],
             rules: vec![],
             rule: None,
@@ -764,6 +773,41 @@ impl Default for Config {
             safety_ms: 10.0,
             next_id: 1,
         }
+    }
+}
+
+/// Mikro-Wächter
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+#[serde(default)]
+pub struct GuardCfg {
+    pub on: bool,
+    pub gone: bool,
+    pub silent: bool,
+    pub loud: bool,
+    pub beep: bool,
+}
+
+impl Default for GuardCfg {
+    fn default() -> Self {
+        GuardCfg { on: true, gone: true, silent: true, loud: true, beep: true }
+    }
+}
+
+/// Fernbedienung über das Netzwerk. Handy und Stream Deck haben getrennte Schlüssel,
+/// der des Stream Decks gilt nur auf diesem PC.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+#[serde(default)]
+pub struct RemoteCfg {
+    pub phone: bool,
+    pub deck: bool,
+    pub port: u16,
+    pub phone_key: String,
+    pub deck_key: String,
+}
+
+impl Default for RemoteCfg {
+    fn default() -> Self {
+        RemoteCfg { phone: false, deck: false, port: 47370, phone_key: String::new(), deck_key: String::new() }
     }
 }
 
@@ -890,6 +934,8 @@ impl Config {
         c.end_rule();
         c.cable = CableCfg { auto: c.cable.auto, default_mic: c.cable.default_mic, ..Default::default() };
         c.mute_all = false;
+        // Die Schlüssel gehören nicht in eine Datei, die man vielleicht weitergibt
+        c.remote = RemoteCfg::default();
         c
     }
 
@@ -897,6 +943,7 @@ impl Config {
     pub fn restore(&mut self, mut new: Config) {
         new.sanitize();
         new.rule = None;
+        new.remote = self.remote.clone();
         new.cable = CableCfg { auto: new.cable.auto, default_mic: new.cable.default_mic, ..self.cable.clone() };
         // Ein Plugin ist ein Programm: aus einer Sicherung nur von einem lokalen Laufwerk laden, nie aus dem Netz
         let local = |p: &str| p.as_bytes().first().is_some_and(|c| c.is_ascii_alphabetic()) && p[1..].starts_with(":\\");
@@ -926,6 +973,12 @@ impl Config {
         for s in &mut self.sounds {
             max = max.max(s.id);
             s.gain_db = finite(s.gain_db, 0.0).clamp(-40.0, 12.0);
+            for t in [&mut s.start, &mut s.end] {
+                *t = finite(*t, 0.0).clamp(0.0, 900.0);
+            }
+            for t in [&mut s.fade_in, &mut s.fade_out] {
+                *t = finite(*t, 0.0).clamp(0.0, 10.0);
+            }
         }
         for c in &mut self.chain_presets {
             c.chain.iter_mut().for_each(FxSlot::sanitize);
@@ -940,6 +993,17 @@ impl Config {
         self.sounds_out_db = finite(self.sounds_out_db, -6.0).clamp(-40.0, 12.0);
         self.sounds_mon_db = finite(self.sounds_mon_db, -12.0).clamp(-40.0, 12.0);
         self.duck_db = finite(self.duck_db, 0.0).clamp(-40.0, 0.0);
+        let r = &mut self.remote;
+        if r.port < 1024 {
+            r.port = RemoteCfg::default().port;
+        }
+        // Ohne ordentlichen Schlüssel bleibt der Zugang zu
+        for (on, key) in [(&mut r.phone, &mut r.phone_key), (&mut r.deck, &mut r.deck_key)] {
+            if key.len() < 32 || !key.bytes().all(|b| b.is_ascii_alphanumeric()) {
+                key.clear();
+                *on = false;
+            }
+        }
         let o = &mut self.overlay;
         o.alpha = finite(o.alpha, 95.0).clamp(20.0, 100.0);
         o.secs = finite(o.secs, 1.5).clamp(0.5, 10.0);

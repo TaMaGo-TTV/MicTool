@@ -1,6 +1,7 @@
 //! Audiodateien fürs Soundboard laden und auf 48 kHz Stereo bringen.
 
 use crate::dsp::SR;
+use crate::model::SoundCfg;
 use std::fs::File;
 use std::path::Path;
 use symphonia::core::codecs::audio::AudioDecoderOptions;
@@ -12,6 +13,44 @@ use symphonia::core::io::MediaSourceStream;
 /// Stereo, 48 kHz, als i16 gespeichert (halb so viel RAM wie f32)
 pub struct Clip {
     data: Vec<i16>,
+}
+
+/// Welcher Teil eines Clips läuft, samt Ein- und Ausblenden. Alles in Samples je Kanal.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Cut {
+    pub from: usize,
+    pub to: usize,
+    pub fade_in: usize,
+    pub fade_out: usize,
+}
+
+impl Cut {
+    pub fn whole(c: &Clip) -> Cut {
+        Cut { from: 0, to: c.frames(), fade_in: 0, fade_out: 0 }
+    }
+
+    pub fn of(s: &SoundCfg, frames: usize) -> Cut {
+        let at = |t: f32| (t * SR) as usize;
+        let mut to = if s.end > 0.0 { at(s.end).min(frames) } else { frames };
+        let mut from = at(s.start);
+        // Die Datei wurde inzwischen durch eine kürzere ersetzt
+        if from >= to {
+            (from, to) = (0, frames);
+        }
+        // An einer Schnittkante mitten im Ton würde es sonst knacken
+        let soft = |cut: bool, t: f32| at(t).max(if cut { 192 } else { 0 }).min(to - from);
+        Cut { from, to, fade_in: soft(from > 0, s.fade_in), fade_out: soft(to < frames, s.fade_out) }
+    }
+
+    #[inline]
+    pub fn gain(&self, pos: usize) -> f32 {
+        let ramp = |n: usize, len: usize| if n >= len { 1.0 } else { n as f32 / len as f32 };
+        ramp(pos.saturating_sub(self.from), self.fade_in) * ramp(self.to.saturating_sub(pos), self.fade_out)
+    }
+
+    pub fn progress(&self, pos: usize) -> f32 {
+        pos.saturating_sub(self.from) as f32 / (self.to - self.from).max(1) as f32
+    }
 }
 
 /// Längere Dateien gehören nicht in ein Soundboard und würden den Speicher füllen.
@@ -27,6 +66,17 @@ impl Clip {
     #[inline]
     pub fn frame(&self, i: usize) -> (f32, f32) {
         (self.data[i * 2] as f32 / 32767.0, self.data[i * 2 + 1] as f32 / 32767.0)
+    }
+
+    /// Spitzenwerte in `n` gleich langen Stücken, zum Zeichnen
+    pub fn wave(&self, n: usize) -> Vec<f32> {
+        let f = self.frames();
+        (0..n)
+            .map(|i| {
+                let part = &self.data[i * f / n * 2..(i + 1) * f / n * 2];
+                part.iter().fold(0, |a, v| v.unsigned_abs().max(a)) as f32 / 32768.0
+            })
+            .collect()
     }
 
     pub fn load(path: &Path) -> Result<Clip, String> {
@@ -73,6 +123,19 @@ impl Clip {
             return Err("Datei enthält keinen Ton".into());
         }
         Ok(Clip::from_f32(&resample(&stereo, rate as f32)))
+    }
+
+    /// Drei kurze Töne: der Mikro-Wächter hat etwas gefunden
+    pub fn alarm() -> Clip {
+        let n = (SR * 0.42) as usize;
+        let x: Vec<f32> = (0..n)
+            .flat_map(|i| {
+                let t = i as f32 / SR % 0.14;
+                let v = if t < 0.09 { (t * 660.0 * std::f32::consts::TAU).sin() * (t / 0.09 * std::f32::consts::PI).sin() * 0.4 } else { 0.0 };
+                [v, v]
+            })
+            .collect();
+        Clip::from_f32(&x)
     }
 
     /// Kurzer Quittungston für Stummschalten (tief) und Freigeben (hoch)
@@ -151,6 +214,24 @@ mod tests {
             (0..ch).for_each(|_| v.extend(s.to_le_bytes()));
         }
         v
+    }
+
+    #[test]
+    fn cut_fades_and_survives_a_shorter_file() {
+        let s = SoundCfg { start: 0.5, end: 1.5, fade_in: 0.1, fade_out: 0.2, ..Default::default() };
+        let c = Cut::of(&s, 96_000);
+        assert_eq!(c, Cut { from: 24_000, to: 72_000, fade_in: 4800, fade_out: 9600 });
+        assert_eq!((c.gain(24_000), c.gain(48_000)), (0.0, 1.0));
+        assert!((c.gain(26_400) - 0.5).abs() < 1e-3 && (c.gain(67_200) - 0.5).abs() < 1e-3);
+        assert!((c.progress(48_000) - 0.5).abs() < 1e-6);
+        assert_eq!(Cut::of(&s, 40_000).to, 40_000);
+        assert_eq!(Cut::of(&s, 10_000), Cut { from: 0, to: 10_000, fade_in: 4800, fade_out: 9600 }, "Schnitt liegt hinter dem Ende");
+        assert_eq!(Cut::of(&SoundCfg::default(), 500), Cut { from: 0, to: 500, fade_in: 0, fade_out: 0 }, "unverändert ohne Schnitt");
+        assert_eq!(Cut::of(&s, 0).gain(0), 1.0);
+        let clip = Clip::from_f32(&[0.0, 0.0, 0.5, -0.9, 0.1, 0.1, 0.0, 0.0]);
+        let w = clip.wave(2);
+        assert!((w[0] - 0.9).abs() < 0.01 && (w[1] - 0.1).abs() < 0.01);
+        assert_eq!(clip.wave(10).len(), 10, "kürzer als das Bild breit");
     }
 
     #[test]

@@ -2,7 +2,7 @@
 
 use crossbeam_channel::unbounded;
 use mictool::tray::{UiCmd, UiSender};
-use mictool::{core, hotkeys, overlay, tray, ui};
+use mictool::{core, hotkeys, overlay, remote, tray, ui};
 use std::sync::{Arc, Mutex};
 use windows_sys::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError};
 use windows_sys::Win32::System::Threading::{CreateEventW, EVENT_MODIFY_STATE, GetCurrentProcess, INFINITE, OpenEventW, SetEvent, SetProcessWorkingSetSize, WaitForSingleObject};
@@ -90,6 +90,7 @@ fn main() {
     }
     hotkeys::spawn(core.clone());
     overlay::spawn(core.clone());
+    remote::spawn(core.clone());
     tray::spawn(core.clone(), send);
 
     let hidden = has("--tray") || (core.cfg.lock().unwrap().start_hidden && !has("--open"));

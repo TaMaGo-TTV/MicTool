@@ -33,6 +33,32 @@ fn sheet(path: &str) {
     std::fs::write(path, b).unwrap();
 }
 
+/// Fotografiert nur die Fläche dieses einen Fensters vom Bildschirm
+fn photo(path: &str, [x, y, w, h]: [i32; 4]) {
+    use windows_sys::Win32::Graphics::Gdi::*;
+    let mut b = b"BM".to_vec();
+    for v in [54 + w * h * 4, 0, 54, 40, w, -h, 1 | 32 << 16, 0, w * h * 4, 0, 0, 0, 0] {
+        b.extend(v.to_le_bytes());
+    }
+    let mut px = vec![0u8; (w * h * 4) as usize];
+    unsafe {
+        let screen = GetDC(std::ptr::null_mut());
+        let dc = CreateCompatibleDC(screen);
+        let bmp = CreateCompatibleBitmap(screen, w, h);
+        let old = SelectObject(dc, bmp as _);
+        BitBlt(dc, 0, 0, w, h, screen, x, y, SRCCOPY | CAPTUREBLT);
+        SelectObject(dc, old);
+        let mut i: BITMAPINFO = std::mem::zeroed();
+        i.bmiHeader = BITMAPINFOHEADER { biSize: 40, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, ..std::mem::zeroed() };
+        GetDIBits(dc, bmp, 0, h as u32, px.as_mut_ptr() as _, &mut i, DIB_RGB_COLORS);
+        DeleteObject(bmp as _);
+        DeleteDC(dc);
+        ReleaseDC(std::ptr::null_mut(), screen);
+    }
+    b.extend(px);
+    std::fs::write(path, b).unwrap();
+}
+
 /// Eigene Anzeige-Fenster: sichtbar?, Rechteck, Klicks gehen hindurch?
 fn windows() -> Vec<(HWND, bool, [i32; 4], bool)> {
     let class: Vec<u16> = "MicTool-Anzeige\0".encode_utf16().collect();
@@ -127,6 +153,17 @@ fn main() {
     assert_eq!(width(), calm);
     core.edit(|c| c.overlay.on = false);
     wait(300);
+    assert_eq!(windows().len(), 0);
+    // Der Mikro-Wächter meldet sich auch bei ausgeschalteter Stumm-Anzeige und räumt danach auf
+    core.edit(|c| c.guard.beep = false);
+    core.send(mictool::core::Cmd::TryAlert);
+    wait(800);
+    assert_eq!(show("Mikro-Wächter"), 1);
+    assert!(windows().iter().all(|w| w.3), "Klicks gehen hindurch");
+    if let Some(p) = std::env::args().nth(2) {
+        photo(&p, windows()[0].2);
+    }
+    wait(7500);
     assert_eq!(windows().len(), 0);
     println!("Mikros offen: {}", core.strips.lock().unwrap().values().filter(|s| s.status.load(Relaxed) == 1).count());
     core.quit();
