@@ -1152,7 +1152,7 @@ dependencies = [
 
 [[package]]
 name = "mictool"
-version = "1.7.1"
+version = "1.7.2"
 dependencies = [
  "crossbeam-channel",
  "eframe",

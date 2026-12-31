@@ -1,11 +1,12 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use crossbeam_channel::unbounded;
+use crossbeam_channel::{Receiver, TryRecvError, unbounded};
 use mictool::tray::{UiCmd, UiSender};
 use mictool::{core, hotkeys, overlay, remote, tray, ui};
 use std::sync::{Arc, Mutex};
 use windows_sys::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError};
-use windows_sys::Win32::System::Threading::{CreateEventW, EVENT_MODIFY_STATE, GetCurrentProcess, INFINITE, OpenEventW, SetEvent, SetProcessWorkingSetSize, WaitForSingleObject};
+use windows_sys::Win32::System::Threading::{CreateEventW, EVENT_MODIFY_STATE, GetCurrentProcess, GetCurrentThreadId, INFINITE, OpenEventW, SetEvent, SetProcessWorkingSetSize, WaitForSingleObject};
+use windows_sys::Win32::UI::WindowsAndMessaging::{DispatchMessageW, GetMessageW, MSG, PM_NOREMOVE, PeekMessageW, PostThreadMessageW, TranslateMessage, WM_NULL};
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
@@ -30,6 +31,26 @@ fn quit_running(name: &str) {
             return;
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
+/// Wartet ohne offenes Fenster auf den nächsten Befehl und beantwortet dabei Nachrichten von Windows.
+/// Von der Fensterbibliothek bleibt ein unsichtbares Hilfsfenster übrig. Antwortet es nicht, hält Windows
+/// MicTool für abgestürzt, malt oben links ein kleines Quadrat und beendet MicTool, wenn man es schließt.
+fn wait(rx: &Receiver<UiCmd>) -> Option<UiCmd> {
+    loop {
+        match rx.try_recv() {
+            Ok(c) => return Some(c),
+            Err(TryRecvError::Disconnected) => return None,
+            Err(TryRecvError::Empty) => {}
+        }
+        unsafe {
+            let mut m: MSG = std::mem::zeroed();
+            if GetMessageW(&mut m, std::ptr::null_mut(), 0, 0) > 0 {
+                TranslateMessage(&m);
+                DispatchMessageW(&m);
+            }
+        }
     }
 }
 
@@ -65,11 +86,18 @@ fn main() {
     let ctx: Arc<Mutex<Option<eframe::egui::Context>>> = Default::default();
     let send: UiSender = {
         let ctx = ctx.clone();
+        let main = unsafe {
+            // Nachrichtenschlange anlegen, bevor andere Threads etwas schicken
+            PeekMessageW(&mut std::mem::zeroed(), std::ptr::null_mut(), 0, 0, PM_NOREMOVE);
+            GetCurrentThreadId()
+        };
         Arc::new(move |c| {
             let _ = tx.send(c);
             if let Some(ctx) = &*ctx.lock().unwrap() {
                 ctx.request_repaint();
             }
+            // Weckt `wait`
+            unsafe { PostThreadMessageW(main, WM_NULL, 0, 0) };
         })
     };
     {
@@ -103,9 +131,9 @@ fn main() {
     loop {
         let cmd = match next.take() {
             Some(c) => c,
-            None => match rx.recv() {
-                Ok(c) => c,
-                Err(_) => break,
+            None => match wait(&rx) {
+                Some(c) => c,
+                None => break,
             },
         };
         match cmd {
